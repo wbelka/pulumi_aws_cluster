@@ -1,0 +1,133 @@
+# Global configuration for all applications
+global:
+  environment: production
+  domain: global-sim.app
+  enableIngress: true
+  imageCredentials:
+    registry: ghcr.io
+    secretName: ghcr-secret
+  argocd:
+    destination:
+      server: https://kubernetes.default.svc
+    syncPolicy:
+      automated:
+        prune: true
+        selfHeal: true
+      syncOptions:
+        - CreateNamespace=true
+
+# Applications configuration
+applications:
+  # Frontend application
+  frontend:
+    enabled: true
+    namespace: default
+    source:
+      repoURL: https://github.com/your-org/your-repo.git  # Replace with the real URL
+      path: helm-charts/frontend
+      targetRevision: HEAD
+    values:
+      replicaCount: 2  # More replicas for production
+      image:
+        repository: ghcr.io/quantum-soft-dev/esim-ui
+        tag: stable  # Use a stable tag for production
+      ingress:
+        enabled: true
+        hostname: esim.global-sim.app  # No environment prefix for production
+  
+  # Backend application
+  backend:
+    enabled: true
+    namespace: default
+    source:
+      repoURL: https://github.com/your-org/your-repo.git  # Replace with the real URL
+      path: helm-charts/backend
+      targetRevision: HEAD
+    values:
+      replicaCount: 3  # More replicas for production
+      image:
+        repository: ghcr.io/quantum-soft-dev/esim-backend
+        tag: stable  # Use a stable tag for production
+      ingress:
+        enabled: true
+        hostname: api.global-sim.app  # No environment prefix for production
+      config:
+        database:
+          host: postgres.production.internal  # Use internal DNS for production
+          port: 5432
+          name: esimdb
+          username: ""  # Fill in before use
+          password: ""  # Fill in before use
+        keycloak:
+          url: https://auth.global-sim.app
+          realm: esim
+          clientId: backend
+          clientSecret: ""  # Fill in before use
+      resources:
+        limits:
+          cpu: 2000m
+          memory: 2Gi
+        requests:
+          cpu: 500m
+          memory: 1Gi
+
+  # Keycloak application
+  keycloak:
+    enabled: true
+    namespace: keycloak
+    source:
+      repoURL: https://github.com/your-org/your-repo.git  # Replace with the real URL
+      path: helm-charts/keycloak
+      targetRevision: HEAD
+    values:
+      replicaCount: 2  # More replicas for production
+      ingress:
+        enabled: true
+        hostname: auth.global-sim.app  # No environment prefix for production
+      resources:
+        limits:
+          cpu: 2000m
+          memory: 2Gi
+        requests:
+          cpu: 500m
+          memory: 1Gi
+  
+  # Superset application
+  superset:
+    enabled: true
+    namespace: superset
+    source:
+      repoURL: https://github.com/your-org/your-repo.git  # Replace with the real URL
+      path: helm-charts/superset
+      targetRevision: HEAD
+    values:
+      ingress:
+        enabled: true
+        hostname: superset.global-sim.app  # No environment prefix for production
+      resources:
+        limits:
+          cpu: 2000m
+          memory: 2Gi
+        requests:
+          cpu: 500m
+          memory: 1Gi
+  
+  # Airflow application
+  airflow:
+    enabled: true
+    namespace: airflow
+    source:
+      repoURL: https://github.com/your-org/your-repo.git  # Replace with the real URL
+      path: helm-charts/airflow
+      targetRevision: HEAD
+    values:
+      ingress:
+        enabled: true
+        hostname: airflow.global-sim.app  # No environment prefix for production
+      resources:
+        limits:
+          cpu: 4000m
+          memory: 4Gi
+        requests:
+          cpu: 1000m
+          memory: 2Gi

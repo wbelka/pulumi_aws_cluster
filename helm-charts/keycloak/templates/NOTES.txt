@@ -1,0 +1,27 @@
+Thank you for installing {{ .Chart.Name }}.
+
+Your release is named {{ .Release.Name }}.
+
+Keycloak has been deployed to the {{ .Values.namespace }} namespace.
+
+Keycloak details:
+- Version: {{ .Values.keycloak.version }}
+- Admin User: {{ .Values.keycloak.auth.adminUser }}
+
+To access the Keycloak web UI:
+{{- if .Values.keycloak.ingress.enabled }}
+- Keycloak has been configured with an Ingress.
+- Once DNS is properly configured, you should be able to access it at:
+  https://auth.{{ .Release.Namespace }}.{{ .Values.global.domain }}
+{{- else }}
+- The Keycloak service is deployed as ClusterIP.
+- You can port-forward to access it:
+  kubectl port-forward svc/{{ .Release.Name }} 8080:8080 -n {{ .Values.namespace }}
+{{- end }}
+
+Default admin credentials (if not provided via secret):
+- Username: admin
+- Password: Check the secret: kubectl get secret keycloak-admin -n {{ .Values.namespace }} -o jsonpath="{.data.password}" | base64 --decode
+
+For more information on how to use Keycloak, visit:
+https://www.keycloak.org/documentation

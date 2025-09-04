@@ -1,0 +1,19 @@
+{{- if .Values.kafka.enabled }}
+{{- range .Values.users }}
+---
+apiVersion: kafka.strimzi.io/v1beta2
+kind: KafkaUser
+metadata:
+  name: {{ .name }}
+  namespace: {{ $.Values.namespace }}
+  labels:
+    strimzi.io/cluster: {{ $.Values.kafka.name }}
+    app.kubernetes.io/name: {{ .name }}
+    app.kubernetes.io/component: kafka-user
+    app.kubernetes.io/instance: {{ $.Release.Name }}
+    app.kubernetes.io/managed-by: {{ $.Release.Service }}
+spec:
+  authentication:
+    type: {{ .authentication.type }}
+{{- end }}
+{{- end }}

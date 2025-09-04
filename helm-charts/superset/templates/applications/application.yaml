@@ -1,0 +1,33 @@
+{{- if .Values.namespace }}
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: superset
+  namespace: {{ $.Release.Namespace }}
+spec:
+  project: default
+  source:
+    repoURL: {{ .Values.argocd.repoURL }}
+    targetRevision: {{ .Values.argocd.targetRevision }}
+    chart: superset
+    helm:
+      values: |
+        namespace: {{ .Values.namespace }}
+        superset:
+          version: {{ .Values.superset.version }}
+          ingress:
+            enabled: true
+          init:
+            adminUser:
+              username: {{ .Values.superset.init.adminUser.username }}
+              secretName: {{ .Values.superset.init.adminUser.secretName }}
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: {{ .Values.namespace }}
+  syncPolicy:
+    automated:
+      prune: true
+      selfHeal: true
+    syncOptions:
+    - CreateNamespace=true
+{{- end }}

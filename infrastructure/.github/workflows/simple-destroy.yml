@@ -1,0 +1,397 @@
+name: Simple Destroy All Stacks
+
+permissions:
+  id-token: write   # This is necessary for OIDC authentication with AWS
+  contents: read    # For access to the repository content
+
+on:
+  workflow_dispatch:
+    inputs:
+      environment:
+        description: 'Target environment'
+        required: true
+        default: 'development'
+        type: choice
+        options:
+          - development
+          - production
+      skip_addons_destroy:
+        description: 'Skip actual addons resource destruction (only clean Pulumi state)'
+        required: false
+        default: false
+        type: boolean
+
+env:
+  PULUMI_CONFIG_PASSPHRASE: ${{ secrets.PULUMI_CONFIG_PASSPHRASE }}
+  # Setting timeouts for Pulumi operations
+  PULUMI_TEMPLATE_CONFIG: >-
+    {
+      "timeouts": {
+        "create": "30m",
+        "update": "30m",
+        "delete": "30m"
+      }
+    }
+  # Setting the destroy mode to avoid problems with missing configurations
+  PULUMI_DESTROY_MODE: "true"
+  # Allow deletion of Kubernetes resources even if the cluster is unavailable
+  PULUMI_K8S_DELETE_UNREACHABLE: "true"
+
+jobs:
+  # Determining the environment and getting basic parameters
+  init:
+    runs-on: ubuntu-latest
+    outputs:
+      environment: ${{ steps.env-setup.outputs.environment }}
+      company_name: ${{ steps.company-setup.outputs.company_name }}
+      aws_region: ${{ steps.get-region.outputs.aws_region }}
+    steps:
+      - uses: actions/checkout@v4
+      
+      - uses: actions/setup-python@v4
+        with:
+          python-version: '3.10'
+      
+      # Determining the environment
+      - id: env-setup
+        name: Set Environment
+        run: |
+          echo "environment=${{ github.event.inputs.environment }}" >> $GITHUB_OUTPUT
+      
+      # Getting the company name from the configuration
+      - id: company-setup
+        name: Get Company Name
+        run: |
+          cd pulumi/infrastructure/scripts
+          pip install pyyaml
+          python setup_config.py --env ${{ steps.env-setup.outputs.environment }} --cloud aws --stack-type base --read-only
+      
+      # Getting the region from the configuration
+      - id: get-region
+        name: Get AWS Region
+        run: |
+          pip install pyyaml
+          AWS_REGION=$(python -c "
+          import yaml
+          config = yaml.safe_load(open('pulumi/infrastructure/config/${{ steps.env-setup.outputs.environment }}.yaml', 'r'))
+          print(config.get('general', {}).get('default_region', 'eu-north-1'))
+          ")
+          echo "Using AWS Region from config: $AWS_REGION"
+          echo "aws_region=$AWS_REGION" >> $GITHUB_OUTPUT
+
+  # Step 1: Destroying/cleaning the Addons stack
+  destroy-addons:
+    needs: init
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      
+      - uses: actions/setup-python@v4
+        with:
+          python-version: '3.10'
+      
+      # Configure AWS credentials
+      - name: Configure AWS Credentials
+        uses: aws-actions/configure-aws-credentials@v3
+        with:
+          role-to-assume: ${{ secrets.AWS_ROLE_ARN }}
+          aws-region: ${{ needs.init.outputs.aws_region }}
+      
+      # Install kubectl
+      - name: Install kubectl
+        uses: azure/setup-kubectl@v3
+        with:
+          version: 'latest'
+      
+      # Configure the Pulumi backend
+      - name: Setup Pulumi Backend
+        run: |
+          pulumi login s3://${{ needs.init.outputs.company_name }}-pulumi-state-${{ needs.init.outputs.environment }}
+      
+      # Select the Pulumi stack
+      - name: Select Pulumi Stack
+        id: select-stack
+        run: |
+          cd pulumi/infrastructure/addons-aws
+          
+          if pulumi stack ls 2>/dev/null | grep -q "addons-aws-${{ needs.init.outputs.environment }}"; then
+            echo "Stack exists, selecting it..."
+            pulumi stack select addons-aws-${{ needs.init.outputs.environment }}
+            echo "stack_exists=true" >> $GITHUB_OUTPUT
+          else
+            echo "Stack 'addons-aws-${{ needs.init.outputs.environment }}' does not exist. Nothing to destroy."
+            echo "stack_exists=false" >> $GITHUB_OUTPUT
+            exit 0
+          fi
+      
+      # Configure
+      - name: Setup Configuration
+        if: steps.select-stack.outputs.stack_exists == 'true'
+        run: |
+          cd pulumi/infrastructure/addons-aws
+          pip install -r requirements.txt
+          
+          # Set parameters from the YAML configuration
+          python ../scripts/setup_config.py --env ${{ needs.init.outputs.environment }} --cloud aws --stack-type addons
+          
+          # Get the cluster name from the configuration
+          CLUSTER_NAME=$(python -c "
+          import yaml
+          config = yaml.safe_load(open('../config/${{ needs.init.outputs.environment }}.yaml', 'r'))
+          print(config.get('compute', {}).get('cluster_name', ''))
+          " 2>/dev/null || echo "")
+          
+          # If the cluster is not found via the configuration, search via the AWS CLI
+          if [ -z "$CLUSTER_NAME" ]; then
+            echo "Attempting to find EKS cluster via AWS CLI..."
+            CLUSTERS=$(aws eks list-clusters --region ${{ needs.init.outputs.aws_region }} --query "clusters" --output text 2>/dev/null || echo "")
+            
+            if [ -n "$CLUSTERS" ]; then
+              # Select the first cluster from the list
+              CLUSTER_NAME=$(echo $CLUSTERS | awk '{print $1}')
+              echo "Using first available cluster: $CLUSTER_NAME"
+            else
+              echo "No EKS clusters found"
+            fi
+          fi
+          
+          # Configure kubeconfig if a cluster is found
+          if [ -n "$CLUSTER_NAME" ]; then
+            echo "Configuring kubeconfig for cluster: $CLUSTER_NAME"
+            mkdir -p ~/.kube
+            aws eks update-kubeconfig --name $CLUSTER_NAME --region ${{ needs.init.outputs.aws_region }} --kubeconfig ~/.kube/config
+            export KUBECONFIG=~/.kube/config
+          fi
+      
+      # Clean up the stack or delete resources
+      - name: Destroy Addons Resources or Clean State
+        if: steps.select-stack.outputs.stack_exists == 'true'
+        run: |
+          cd pulumi/infrastructure/addons-aws
+          
+          if [ "${{ github.event.inputs.skip_addons_destroy }}" == "true" ]; then
+            echo "🔄 Skip mode enabled: removing addons stack state without destroying resources"
+            pulumi stack rm --force --yes
+            echo "✅ Addons stack state removed (resources preserved)"
+          else
+            echo "🔄 Normal destroy mode: destroying all addon resources"
+            
+            # Disable components for a smooth deletion
+            pulumi config set secrets_manager_enabled false
+            pulumi config set aws_lb_controller_enabled false
+            pulumi config set ebs_csi_driver_enabled false
+            pulumi config set external_dns_enabled false
+            pulumi config set addons:argocd_apps_enabled false
+            
+            # Try to disable via update
+            pulumi up --yes || echo "Failed to update stack, proceeding with destroy"
+            
+            # Delete the stack
+            pulumi destroy --yes || pulumi stack rm --force --yes
+            echo "✅ Addons stack destroyed"
+          fi
+
+  # Step 2: Deleting the Compute stack
+  destroy-compute:
+    needs: [init, destroy-addons]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      
+      - uses: actions/setup-python@v4
+        with:
+          python-version: '3.10'
+      
+      # Configure AWS credentials
+      - name: Configure AWS Credentials
+        uses: aws-actions/configure-aws-credentials@v3
+        with:
+          role-to-assume: ${{ secrets.AWS_ROLE_ARN }}
+          aws-region: ${{ needs.init.outputs.aws_region }}
+      
+      # Configure the Pulumi backend
+      - name: Setup Pulumi Backend
+        run: |
+          pulumi login s3://${{ needs.init.outputs.company_name }}-pulumi-state-${{ needs.init.outputs.environment }}
+      
+      # Select the Pulumi stack
+      - name: Select Pulumi Stack
+        id: select-stack
+        run: |
+          cd pulumi/infrastructure/compute-aws
+          
+          if pulumi stack ls 2>/dev/null | grep -q "compute-aws-${{ needs.init.outputs.environment }}"; then
+            echo "Stack exists, selecting it..."
+            pulumi stack select compute-aws-${{ needs.init.outputs.environment }}
+            echo "stack_exists=true" >> $GITHUB_OUTPUT
+          else
+            echo "Stack 'compute-aws-${{ needs.init.outputs.environment }}' does not exist. Nothing to destroy."
+            echo "stack_exists=false" >> $GITHUB_OUTPUT
+            exit 0
+          fi
+      
+      # Configure
+      - name: Setup Configuration
+        if: steps.select-stack.outputs.stack_exists == 'true'
+        run: |
+          cd pulumi/infrastructure/compute-aws
+          pip install -r requirements.txt
+          python ../scripts/setup_config.py --env ${{ needs.init.outputs.environment }} --cloud aws --stack-type compute
+      
+      # Delete the stack
+      - name: Destroy Compute Stack
+        if: steps.select-stack.outputs.stack_exists == 'true'
+        run: |
+          cd pulumi/infrastructure/compute-aws
+          
+          export PULUMI_DESTROY_MODE="true"
+          export PULUMI_K8S_DELETE_UNREACHABLE="true"
+          
+          # If necessary, add a timeout for the destroy command
+          timeout 30m pulumi destroy --yes || pulumi stack rm --force --yes
+          echo "✅ Compute stack destroyed"
+
+  # Step 3: Deleting the IAM stack
+  destroy-iam:
+    needs: [init, destroy-compute]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      
+      - uses: actions/setup-python@v4
+        with:
+          python-version: '3.10'
+      
+      # Configure AWS credentials
+      - name: Configure AWS Credentials
+        uses: aws-actions/configure-aws-credentials@v3
+        with:
+          role-to-assume: ${{ secrets.AWS_ROLE_ARN }}
+          aws-region: ${{ needs.init.outputs.aws_region }}
+      
+      # Configure the Pulumi backend
+      - name: Setup Pulumi Backend
+        run: |
+          pulumi login s3://${{ needs.init.outputs.company_name }}-pulumi-state-${{ needs.init.outputs.environment }}
+      
+      # Select the Pulumi stack
+      - name: Select Pulumi Stack
+        id: select-stack
+        run: |
+          cd pulumi/infrastructure/iam-aws
+          
+          if pulumi stack ls 2>/dev/null | grep -q "iam-aws-${{ needs.init.outputs.environment }}"; then
+            echo "Stack exists, selecting it..."
+            pulumi stack select iam-aws-${{ needs.init.outputs.environment }}
+            echo "stack_exists=true" >> $GITHUB_OUTPUT
+          else
+            echo "Stack 'iam-aws-${{ needs.init.outputs.environment }}' does not exist. Nothing to destroy."
+            echo "stack_exists=false" >> $GITHUB_OUTPUT
+            exit 0
+          fi
+      
+      # Configure
+      - name: Setup Configuration
+        if: steps.select-stack.outputs.stack_exists == 'true'
+        run: |
+          cd pulumi/infrastructure/iam-aws
+          pip install -r requirements.txt
+          python ../scripts/setup_config.py --env ${{ needs.init.outputs.environment }} --cloud aws --stack-type iam
+      
+      # Delete the stack
+      - name: Destroy IAM Stack
+        if: steps.select-stack.outputs.stack_exists == 'true'
+        run: |
+          cd pulumi/infrastructure/iam-aws
+          
+          export PULUMI_DESTROY_MODE="true"
+          export PULUMI_K8S_DELETE_UNREACHABLE="true"
+          
+          pulumi destroy --yes || pulumi stack rm --force --yes
+          echo "✅ IAM stack destroyed"
+
+  # Step 4: Deleting the Network stack
+  destroy-network:
+    needs: [init, destroy-iam]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      
+      - uses: actions/setup-python@v4
+        with:
+          python-version: '3.10'
+      
+      # Configure AWS credentials
+      - name: Configure AWS Credentials
+        uses: aws-actions/configure-aws-credentials@v3
+        with:
+          role-to-assume: ${{ secrets.AWS_ROLE_ARN }}
+          aws-region: ${{ needs.init.outputs.aws_region }}
+      
+      # Configure the Pulumi backend
+      - name: Setup Pulumi Backend
+        run: |
+          pulumi login s3://${{ needs.init.outputs.company_name }}-pulumi-state-${{ needs.init.outputs.environment }}
+      
+      # Select the Pulumi stack
+      - name: Select Pulumi Stack
+        id: select-stack
+        run: |
+          cd pulumi/infrastructure/network-aws
+          
+          if pulumi stack ls 2>/dev/null | grep -q "network-aws-${{ needs.init.outputs.environment }}"; then
+            echo "Stack exists, selecting it..."
+            pulumi stack select network-aws-${{ needs.init.outputs.environment }}
+            echo "stack_exists=true" >> $GITHUB_OUTPUT
+          else
+            echo "Stack 'network-aws-${{ needs.init.outputs.environment }}' does not exist. Nothing to destroy."
+            echo "stack_exists=false" >> $GITHUB_OUTPUT
+            exit 0
+          fi
+      
+      # Configure
+      - name: Setup Configuration
+        if: steps.select-stack.outputs.stack_exists == 'true'
+        run: |
+          cd pulumi/infrastructure/network-aws
+          pip install -r requirements.txt
+          python ../scripts/setup_config.py --env ${{ needs.init.outputs.environment }} --cloud aws --stack-type network
+      
+      # Delete the stack
+      - name: Destroy Network Stack
+        if: steps.select-stack.outputs.stack_exists == 'true'
+        run: |
+          cd pulumi/infrastructure/network-aws
+          
+          export PULUMI_DESTROY_MODE="true"
+          
+          pulumi destroy --yes || pulumi stack rm --force --yes
+          echo "✅ Network stack destroyed"
+
+  # Generate a report on the results
+  summary:
+    needs: [init, destroy-addons, destroy-compute, destroy-iam, destroy-network]
+    runs-on: ubuntu-latest
+    if: always()
+    steps:
+      - name: Generate Summary
+        run: |
+          echo "# Infrastructure Destruction Summary" >> $GITHUB_STEP_SUMMARY
+          echo "" >> $GITHUB_STEP_SUMMARY
+          echo "Environment: ${{ needs.init.outputs.environment }}" >> $GITHUB_STEP_SUMMARY
+          echo "AWS Region: ${{ needs.init.outputs.aws_region }}" >> $GITHUB_STEP_SUMMARY
+          echo "" >> $GITHUB_STEP_SUMMARY
+          
+          if [[ "${{ github.event.inputs.skip_addons_destroy }}" == "true" ]]; then
+            echo "⚠️ **SKIP MODE ENABLED**: Addons resources were preserved, only Pulumi state was cleaned" >> $GITHUB_STEP_SUMMARY
+            echo "" >> $GITHUB_STEP_SUMMARY
+          fi
+          
+          echo "## Stack Destruction Results" >> $GITHUB_STEP_SUMMARY
+          echo "" >> $GITHUB_STEP_SUMMARY
+          echo "- Addons: ${{ needs.destroy-addons.result || 'skipped' }}" >> $GITHUB_STEP_SUMMARY
+          echo "- Compute: ${{ needs.destroy-compute.result || 'skipped' }}" >> $GITHUB_STEP_SUMMARY
+          echo "- IAM: ${{ needs.destroy-iam.result || 'skipped' }}" >> $GITHUB_STEP_SUMMARY
+          echo "- Network: ${{ needs.destroy-network.result || 'skipped' }}" >> $GITHUB_STEP_SUMMARY
+          echo "" >> $GITHUB_STEP_SUMMARY
+          echo "Destruction completed at: $(date)" >> $GITHUB_STEP_SUMMARY

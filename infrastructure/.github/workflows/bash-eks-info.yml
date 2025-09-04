@@ -1,0 +1,141 @@
+name: Display EKS Users (Bash)
+
+permissions:
+  id-token: write   # For OIDC authentication with AWS
+  contents: read    # For access to the repository content
+
+on:
+  workflow_dispatch:
+    inputs:
+      environment:
+        description: 'Target environment'
+        required: true
+        default: 'development'
+        type: choice
+        options:
+          - development
+          - production
+
+jobs:
+  inspect-eks:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      
+      # Get the region and perform a simple configuration check
+      - name: Check Config
+        id: config
+        run: |
+          ENV="${{ github.event.inputs.environment }}"
+          CONFIG_FILE="pulumi/infrastructure/config/${ENV}.yaml"
+          
+          # Check if the file exists
+          if [ -f "$CONFIG_FILE" ]; then
+            echo "Config file found: $CONFIG_FILE"
+            
+            # Use grep to extract the default_region
+            REGION=$(grep -A2 "general:" "$CONFIG_FILE" | grep "default_region" | awk -F'"' '{print $2}')
+            
+            # If the region is not found, use the default value
+            if [ -z "$REGION" ]; then
+              REGION="eu-north-1"
+              echo "Region not found in config, using default: $REGION"
+            else
+              echo "Found region in config: $REGION"
+            fi
+            
+            # Get the list of EKS users from the configuration
+            {
+              echo "## EKS Users in Configuration"
+              echo ""
+              echo "Users defined in Pulumi configuration:"
+              echo ""
+              
+              if grep -q "eks_usernames:" "$CONFIG_FILE"; then
+                echo "\`\`\`"
+                echo "EKS Users:"
+                grep -A20 "eks_usernames:" "$CONFIG_FILE" | grep -E "^ +- " | sed 's/^ *- /- /'
+                echo "\`\`\`"
+              else
+                echo "No 'eks_usernames' section found in config"
+              fi
+            } >> $GITHUB_STEP_SUMMARY
+          else
+            echo "Config file not found: $CONFIG_FILE"
+            REGION="eu-north-1"
+          fi
+          
+          # Export the region for use in subsequent steps
+          echo "aws_region=$REGION" >> $GITHUB_OUTPUT
+      
+      # Configure AWS credentials
+      - name: Configure AWS Credentials
+        uses: aws-actions/configure-aws-credentials@v3
+        with:
+          role-to-assume: ${{ secrets.AWS_ROLE_ARN }}
+          aws-region: ${{ steps.config.outputs.aws_region }}
+      
+      # Check EKS clusters and their configuration
+      - name: Check EKS Clusters
+        run: |
+          # Get the list of clusters
+          {
+            echo "## EKS Clusters"
+            echo ""
+            echo "Available EKS Clusters:"
+            echo ""
+          } >> $GITHUB_STEP_SUMMARY
+          
+          CLUSTERS=$(aws eks list-clusters --region ${{ steps.config.outputs.aws_region }} --query 'clusters' --output text)
+          
+          if [ -n "$CLUSTERS" ]; then
+            {
+              echo "Found clusters: $CLUSTERS"
+              echo ""
+            } >> $GITHUB_STEP_SUMMARY
+            
+            # For each cluster, display information
+            for CLUSTER in $CLUSTERS; do
+              {
+                echo "### Cluster: $CLUSTER"
+                echo ""
+                echo "Cluster details:"
+                echo ""
+                echo "\`\`\`yaml"
+              } >> $GITHUB_STEP_SUMMARY
+              
+              # Get basic information about the cluster and redirect the output
+              aws eks describe-cluster --name "$CLUSTER" --region ${{ steps.config.outputs.aws_region }} \
+                --query "cluster.{name:name,endpoint:endpoint,version:version,status:status}" \
+                --output yaml >> $GITHUB_STEP_SUMMARY
+              
+              echo "\`\`\`" >> $GITHUB_STEP_SUMMARY
+              echo "" >> $GITHUB_STEP_SUMMARY
+              
+              # Configure kubectl to access the cluster
+              aws eks update-kubeconfig --name "$CLUSTER" --region ${{ steps.config.outputs.aws_region }}
+              
+              # Check the aws-auth ConfigMap
+              {
+                echo "AWS Auth ConfigMap:"
+                echo ""
+                echo "\`\`\`yaml"
+              } >> $GITHUB_STEP_SUMMARY
+              
+              # Handle a possible error when getting the configmap
+              if kubectl get configmap aws-auth -n kube-system &>/dev/null; then
+                kubectl get configmap aws-auth -n kube-system -o yaml >> $GITHUB_STEP_SUMMARY
+              else
+                echo "aws-auth configmap not found" >> $GITHUB_STEP_SUMMARY
+              fi
+              
+              {
+                echo "\`\`\`"
+                echo ""
+              } >> $GITHUB_STEP_SUMMARY
+            done
+          else
+            echo "No EKS clusters found in region ${{ steps.config.outputs.aws_region }}" >> $GITHUB_STEP_SUMMARY
+          fi
+fi
+          

@@ -1,0 +1,23 @@
+Thank you for installing {{ .Chart.Name }}.
+
+Your release is named {{ .Release.Name }}.
+
+Strimzi Kafka has been deployed to the {{ .Values.namespace }} namespace.
+
+Kafka cluster details:
+- Name: {{ .Values.kafka.name }}
+- Version: {{ .Values.kafka.version }}
+- Replicas: {{ .Values.kafka.replicas }}
+- ZooKeeper Replicas: {{ .Values.kafka.zookeeperReplicas }}
+
+To connect to Kafka from inside the cluster:
+- Bootstrap servers: {{ .Values.kafka.name }}-kafka-bootstrap.{{ .Values.namespace }}.svc:9092
+
+{{- if index .Values.kafka.listeners 2 }}
+To connect from outside the cluster:
+- The external listener has been configured to use a LoadBalancer service.
+- External bootstrap servers: {{ .Values.kafka.name }}-kafka-external-bootstrap.{{ .Values.namespace }}.svc:9094
+{{- end }}
+
+For more information on how to use Strimzi, visit:
+https://strimzi.io/documentation/

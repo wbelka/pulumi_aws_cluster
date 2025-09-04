@@ -1,0 +1,79 @@
+# Default values for Superset chart
+
+# ArgoCD configuration
+argocd:
+  repoURL: https://github.com/your-org/cluster-automation.git
+  targetRevision: HEAD
+
+# Namespace to install Superset
+namespace: superset
+
+# Superset configuration
+superset:
+  enabled: true
+  version: "3.0.2"
+  
+  # Image settings
+  image:
+    repository: apache/superset
+    tag: 3.0.2
+    
+  # Admin user settings
+  init:
+    adminUser:
+      username: admin
+      firstName: admin
+      lastName: user
+      email: admin@example.com
+      password: admin
+      secretName: null
+      
+  # Service configuration
+  service:
+    type: ClusterIP
+    
+  # Resources configuration
+  resources:
+    limits:
+      cpu: 1000m
+      memory: 1Gi
+    requests:
+      cpu: 500m
+      memory: 512Mi
+      
+  # Database configuration
+  postgresql:
+    enabled: true
+    persistence:
+      size: 10Gi
+    resources:
+      limits:
+        cpu: 500m
+        memory: 512Mi
+      requests:
+        cpu: 250m
+        memory: 256Mi
+        
+  # Redis configuration
+  redis:
+    enabled: true
+    resources:
+      limits:
+        cpu: 300m
+        memory: 256Mi
+      requests:
+        cpu: 100m
+        memory: 128Mi
+        
+  # Ingress configuration
+  ingress:
+    enabled: true
+    ingressClassName: alb
+    path: "/"
+    pathType: Prefix
+    annotations: 
+      kubernetes.io/ingress.class: alb
+      alb.ingress.kubernetes.io/scheme: internet-facing
+      alb.ingress.kubernetes.io/target-type: ip
+      alb.ingress.kubernetes.io/listen-ports: '[{"HTTP": 80}, {"HTTPS": 443}]'
+      alb.ingress.kubernetes.io/ssl-redirect: "443"

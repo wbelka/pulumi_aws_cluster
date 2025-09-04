@@ -1,0 +1,6 @@
+name: addons-aws
+description: Cluster addons for AWS EKS
+runtime:
+  name: python
+  options:
+    virtualenv: venv

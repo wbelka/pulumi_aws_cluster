@@ -1,0 +1,6 @@
+name: iam-aws
+description: IAM infrastructure for AWS
+runtime:
+  name: python
+  options:
+    virtualenv: venv

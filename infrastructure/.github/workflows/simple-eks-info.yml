@@ -1,0 +1,122 @@
+name: Display EKS Users and Secrets
+
+permissions:
+  id-token: write   # Для OIDC аутентификации с AWS
+  contents: read    # Для доступа к содержимому репозитория
+
+on:
+  workflow_dispatch:
+    inputs:
+      environment:
+        description: 'Target environment'
+        required: true
+        default: 'development'
+        type: choice
+        options:
+          - development
+          - production
+
+jobs:
+  inspect-config:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      
+      - uses: actions/setup-python@v4
+        with:
+          python-version: '3.10'
+      
+      # Настройка AWS credentials
+      - name: Configure AWS Credentials
+        uses: aws-actions/configure-aws-credentials@v3
+        with:
+          role-to-assume: ${{ secrets.AWS_ROLE_ARN }}
+          aws-region: eu-north-1
+      
+      - name: Install Dependencies
+        run: |
+          pip install pyyaml
+      
+      # Отображение пользователей EKS из конфигурации
+      - name: Show EKS Users from Config
+        run: |
+          echo "## EKS Users in Configuration" >> $GITHUB_STEP_SUMMARY
+          echo "" >> $GITHUB_STEP_SUMMARY
+          
+          CONFIG_FILE="pulumi/infrastructure/config/${{ github.event.inputs.environment }}.yaml"
+          
+          if [ -f "$CONFIG_FILE" ]; then
+            echo "Reading file: $CONFIG_FILE" >> $GITHUB_STEP_SUMMARY
+            echo "" >> $GITHUB_STEP_SUMMARY
+            
+            # Вывод списка пользователей в простой форме
+            echo "Users defined in Pulumi configuration:" >> $GITHUB_STEP_SUMMARY
+            echo "" >> $GITHUB_STEP_SUMMARY
+            echo "```yaml" >> $GITHUB_STEP_SUMMARY
+            python3 -c '
+import yaml, json
+try:
+    with open("'"$CONFIG_FILE"'", "r") as f:
+        config = yaml.safe_load(f)
+    users = config.get("addons", {}).get("eks_usernames", [])
+    if users:
+        print("EKS Users:")
+        for user in users:
+            print(f"- {user}")
+    else:
+        print("No EKS users found in config")
+except Exception as e:
+    print(f"Error reading configuration: {e}")
+            ' >> $GITHUB_STEP_SUMMARY
+            echo "```" >> $GITHUB_STEP_SUMMARY
+          else
+            echo "Configuration file not found: $CONFIG_FILE" >> $GITHUB_STEP_SUMMARY
+          fi
+      
+      # Попытка найти кластер EKS и проверить конфигурацию auth
+      - name: Check EKS Auth Configuration
+        run: |
+          echo "## EKS Auth Configuration" >> $GITHUB_STEP_SUMMARY
+          echo "" >> $GITHUB_STEP_SUMMARY
+          
+          # Получаем регион из конфигурации
+          REGION=$(python3 -c '
+import yaml
+try:
+    with open("pulumi/infrastructure/config/${{ github.event.inputs.environment }}.yaml", "r") as f:
+        config = yaml.safe_load(f)
+    print(config.get("general", {}).get("default_region", "eu-north-1"))
+except:
+    print("eu-north-1")
+          ')
+          
+          echo "Using AWS Region: $REGION" >> $GITHUB_STEP_SUMMARY
+          echo "" >> $GITHUB_STEP_SUMMARY
+          
+          # Получаем список кластеров
+          echo "Available EKS Clusters:" >> $GITHUB_STEP_SUMMARY
+          echo "" >> $GITHUB_STEP_SUMMARY
+          
+          CLUSTERS=$(aws eks list-clusters --region $REGION --query 'clusters' --output text)
+          
+          if [ -n "$CLUSTERS" ]; then
+            echo "Found clusters: $CLUSTERS" >> $GITHUB_STEP_SUMMARY
+            echo "" >> $GITHUB_STEP_SUMMARY
+            
+            # Проверяем только первый кластер
+            CLUSTER_NAME=$(echo $CLUSTERS | awk '{print $1}')
+            echo "Using cluster: $CLUSTER_NAME" >> $GITHUB_STEP_SUMMARY
+            echo "" >> $GITHUB_STEP_SUMMARY
+            
+            # Настройка доступа к кластеру
+            aws eks update-kubeconfig --name $CLUSTER_NAME --region $REGION
+            
+            # Сохраняем aws-auth в файл
+            echo "AWS Auth ConfigMap (aws-auth):" >> $GITHUB_STEP_SUMMARY
+            echo "" >> $GITHUB_STEP_SUMMARY
+            echo "```yaml" >> $GITHUB_STEP_SUMMARY
+            kubectl get configmap aws-auth -n kube-system -o yaml 2>/dev/null || echo "aws-auth configmap not found" >> $GITHUB_STEP_SUMMARY
+            echo "```" >> $GITHUB_STEP_SUMMARY
+          else
+            echo "No EKS clusters found in region $REGION" >> $GITHUB_STEP_SUMMARY
+          fi

@@ -1,0 +1,29 @@
+# Global values for all charts
+global:
+  domain: "global-sim.app"
+  environment: "development"
+  
+  # AWS settings
+  aws:
+    region: "us-west-2"
+  
+  # ArgoCD settings
+  argocd:
+    repoURL: "https://github.com/your-org/cluster-automation.git"
+    targetRevision: "HEAD"
+  
+  # Ingress annotations
+  ingress:
+    annotations:
+      kubernetes.io/ingress.class: alb
+      alb.ingress.kubernetes.io/scheme: internet-facing
+      alb.ingress.kubernetes.io/target-type: ip
+      alb.ingress.kubernetes.io/listen-ports: '[{"HTTP": 80}, {"HTTPS": 443}]'
+      alb.ingress.kubernetes.io/ssl-redirect: "443"
+  
+  # Subdomains
+  subdomains:
+    airflow: "airflow"
+    auth: "auth"
+    superset: "superset"
+    kafka: "kafka-bootstrap"

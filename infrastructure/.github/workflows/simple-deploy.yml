@@ -1,0 +1,674 @@
+name: Simple Deploy All Stacks
+
+permissions:
+  id-token: write   # This is necessary for OIDC authentication with AWS
+  contents: read    # For access to the repository content
+
+on:
+  workflow_dispatch:
+    inputs:
+      environment:
+        description: 'Target environment'
+        required: true
+        default: 'development'
+        type: choice
+        options:
+          - development
+          - production
+
+env:
+  PULUMI_CONFIG_PASSPHRASE: ${{ secrets.PULUMI_CONFIG_PASSPHRASE }}
+  # Setting timeouts for Pulumi operations
+  PULUMI_TEMPLATE_CONFIG: >-
+    {
+      "timeouts": {
+        "create": "30m",
+        "update": "30m",
+        "delete": "30m"
+      }
+    }
+
+jobs:
+  # Determining the environment and getting basic parameters
+  init:
+    runs-on: ubuntu-latest
+    outputs:
+      environment: ${{ steps.env-setup.outputs.environment }}
+      company_name: ${{ steps.company-setup.outputs.company_name }}
+      aws_region: ${{ steps.get-region.outputs.aws_region }}
+    steps:
+      - uses: actions/checkout@v4
+      
+      - uses: actions/setup-python@v4
+        with:
+          python-version: '3.10'
+      
+      # Determining the environment
+      - id: env-setup
+        name: Set Environment
+        run: |
+          echo "environment=${{ github.event.inputs.environment }}" >> $GITHUB_OUTPUT
+          echo "Environment set to: ${{ github.event.inputs.environment }}"
+      
+      # Getting the company name from the configuration
+      - id: company-setup
+        name: Get Company Name
+        run: |
+          cd pulumi/infrastructure/scripts
+          pip install pyyaml
+          python setup_config.py --env ${{ steps.env-setup.outputs.environment }} --cloud aws --stack-type base --read-only
+          
+          # Read the company name from the configuration
+          COMPANY_NAME=$(python -c "
+          import yaml
+          config = yaml.safe_load(open('../config/${{ steps.env-setup.outputs.environment }}.yaml', 'r'))
+          print(config.get('company_name', 'globalsim'))
+          ")
+          echo "Company name: $COMPANY_NAME"
+          echo "company_name=$COMPANY_NAME" >> $GITHUB_OUTPUT
+      
+      # Getting the region from the configuration
+      - id: get-region
+        name: Get AWS Region
+        run: |
+          pip install pyyaml
+          AWS_REGION=$(python -c "
+          import yaml
+          config = yaml.safe_load(open('pulumi/infrastructure/config/${{ steps.env-setup.outputs.environment }}.yaml', 'r'))
+          print(config.get('general', {}).get('default_region', 'eu-north-1'))
+          ")
+          echo "Using AWS Region from config: $AWS_REGION"
+          echo "aws_region=$AWS_REGION" >> $GITHUB_OUTPUT
+
+  # Step 1: Creating the Network stack
+  deploy-network:
+    needs: init
+    runs-on: ubuntu-latest
+    outputs:
+      vpc_id: ${{ steps.extract-outputs.outputs.vpc_id }}
+      private_subnet_ids: ${{ steps.extract-outputs.outputs.private_subnet_ids }}
+      public_subnet_ids: ${{ steps.extract-outputs.outputs.public_subnet_ids }}
+    steps:
+      - uses: actions/checkout@v4
+      
+      - uses: actions/setup-python@v4
+        with:
+          python-version: '3.10'
+      
+      # Configure AWS credentials
+      - name: Configure AWS Credentials
+        uses: aws-actions/configure-aws-credentials@v3
+        with:
+          role-to-assume: ${{ secrets.AWS_ROLE_ARN }}
+          aws-region: ${{ needs.init.outputs.aws_region }}
+      
+      # Configure the Pulumi backend
+      - name: Setup Pulumi Backend
+        run: |
+          pulumi login s3://${{ needs.init.outputs.company_name }}-pulumi-state-${{ needs.init.outputs.environment }}
+      
+      # Create/select the stack
+      - name: Create/Select Pulumi Stack
+        run: |
+          cd pulumi/infrastructure/network-aws
+          
+          if ! pulumi stack ls 2>/dev/null | grep -q "network-aws-${{ needs.init.outputs.environment }}"; then
+            echo "Creating new network stack..."
+            pulumi stack init network-aws-${{ needs.init.outputs.environment }}
+          else
+            echo "Selecting existing network stack..."
+            pulumi stack select network-aws-${{ needs.init.outputs.environment }}
+          fi
+      
+      # Configure
+      - name: Setup Configuration
+        run: |
+          cd pulumi/infrastructure/network-aws
+          pip install -r requirements.txt
+          python ../scripts/setup_config.py \
+            --env ${{ needs.init.outputs.environment }} \
+            --cloud aws \
+            --stack-type network
+      
+      # Deploy the stack and extract outputs
+      - name: Deploy Network Stack and Extract Outputs
+        id: extract-outputs
+        run: |
+          cd pulumi/infrastructure/network-aws
+          
+          # Update the state
+          pulumi refresh --yes
+          
+          # Start the deployment
+          pulumi up --yes
+          echo "✅ Network stack successfully deployed"
+          
+          # After successful deployment, extract and save the outputs
+          mkdir -p /tmp/outputs
+          python ../scripts/extract_outputs.py --output-file /tmp/outputs/network.json
+          
+          # Get a list of all available outputs
+          echo "Available stack outputs:"
+          pulumi stack output
+          
+          # Safely read outputs, checking for their existence
+          VPC_ID=""
+          if pulumi stack output vpc_id 2>/dev/null; then
+            VPC_ID=$(pulumi stack output vpc_id)
+            echo "Found vpc_id: $VPC_ID"
+          else
+            echo "Warning: vpc_id output is missing"
+          fi
+          
+          PRIVATE_SUBNET_IDS=""
+          if pulumi stack output private_subnet_ids 2>/dev/null; then
+            PRIVATE_SUBNET_IDS=$(pulumi stack output private_subnet_ids)
+            echo "Found private_subnet_ids"
+          else
+            echo "Warning: private_subnet_ids output is missing"
+          fi
+          
+          PUBLIC_SUBNET_IDS=""
+          if pulumi stack output public_subnet_ids 2>/dev/null; then
+            PUBLIC_SUBNET_IDS=$(pulumi stack output public_subnet_ids)
+            echo "Found public_subnet_ids"
+          else
+            echo "Warning: public_subnet_ids output is missing"
+          fi
+          
+          # Pass the values (even if empty) to the outputs
+          echo "vpc_id=$VPC_ID" >> $GITHUB_OUTPUT
+          echo "private_subnet_ids=$PRIVATE_SUBNET_IDS" >> $GITHUB_OUTPUT
+          echo "public_subnet_ids=$PUBLIC_SUBNET_IDS" >> $GITHUB_OUTPUT
+      
+      # Upload outputs as an artifact
+      - name: Upload Network Outputs
+        uses: actions/upload-artifact@v4
+        with:
+          name: infrastructure-outputs-${{ github.run_id }}-network
+          path: /tmp/outputs
+          retention-days: 1
+
+  # Step 2: Creating the IAM stack
+  deploy-iam:
+    needs: [init, deploy-network]
+    runs-on: ubuntu-latest
+    outputs:
+      node_instance_profile_name: ${{ steps.extract-outputs.outputs.node_instance_profile_name }}
+      eks_admin_role_arn: ${{ steps.extract-outputs.outputs.eks_admin_role_arn }}
+    steps:
+      - uses: actions/checkout@v4
+      
+      - uses: actions/setup-python@v4
+        with:
+          python-version: '3.10'
+      
+      # Configure AWS credentials
+      - name: Configure AWS Credentials
+        uses: aws-actions/configure-aws-credentials@v3
+        with:
+          role-to-assume: ${{ secrets.AWS_ROLE_ARN }}
+          aws-region: ${{ needs.init.outputs.aws_region }}
+      
+      # Configure the Pulumi backend
+      - name: Setup Pulumi Backend
+        run: |
+          pulumi login s3://${{ needs.init.outputs.company_name }}-pulumi-state-${{ needs.init.outputs.environment }}
+      
+      # Load outputs from the previous step
+      - name: Download Network Outputs
+        uses: actions/download-artifact@v4
+        with:
+          name: infrastructure-outputs-${{ github.run_id }}-network
+          path: /tmp/outputs
+      
+      # Create/select the stack
+      - name: Create/Select Pulumi Stack
+        run: |
+          cd pulumi/infrastructure/iam-aws
+          
+          if ! pulumi stack ls 2>/dev/null | grep -q "iam-aws-${{ needs.init.outputs.environment }}"; then
+            echo "Creating new IAM stack..."
+            pulumi stack init iam-aws-${{ needs.init.outputs.environment }}
+          else
+            echo "Selecting existing IAM stack..."
+            pulumi stack select iam-aws-${{ needs.init.outputs.environment }}
+          fi
+      
+      # Configure
+      - name: Setup Configuration
+        run: |
+          cd pulumi/infrastructure/iam-aws
+          pip install -r requirements.txt
+          
+          # Load outputs from the network stack
+          if [ -f "/tmp/outputs/network.json" ]; then
+            echo "Loading network outputs..."
+            python ../scripts/load_outputs.py --inputs-file /tmp/outputs/network.json
+          else
+            echo "Warning: Network outputs file not found."
+          fi
+          
+          # Configure from YAML
+          python ../scripts/setup_config.py \
+            --env ${{ needs.init.outputs.environment }} \
+            --cloud aws \
+            --stack-type iam
+      
+      # Deploy the stack and extract outputs
+      - name: Deploy IAM Stack and Extract Outputs
+        id: extract-outputs
+        run: |
+          cd pulumi/infrastructure/iam-aws
+          
+          # Update the state
+          pulumi refresh --yes
+          
+          # Start the deployment
+          pulumi up --yes
+          echo "✅ IAM stack successfully deployed"
+          
+          # After successful deployment, extract and save the outputs
+          mkdir -p /tmp/outputs
+          python ../scripts/extract_outputs.py --output-file /tmp/outputs/iam.json
+          
+          # Get a list of all available outputs
+          echo "Available stack outputs:"
+          pulumi stack output
+          
+          # Safely read outputs, checking for their existence
+          NODE_INSTANCE_PROFILE=""
+          if pulumi stack output node_instance_profile_name 2>/dev/null; then
+            NODE_INSTANCE_PROFILE=$(pulumi stack output node_instance_profile_name)
+            echo "Found node_instance_profile_name: $NODE_INSTANCE_PROFILE"
+          else
+            echo "Warning: node_instance_profile_name output is missing"
+          fi
+          
+          EKS_ADMIN_ROLE_ARN=""
+          if pulumi stack output eks_admin_role_arn 2>/dev/null; then
+            EKS_ADMIN_ROLE_ARN=$(pulumi stack output eks_admin_role_arn)
+            echo "Found eks_admin_role_arn: $EKS_ADMIN_ROLE_ARN"
+          else
+            echo "Warning: eks_admin_role_arn output is missing"
+          fi
+          
+          # Pass the values (even if empty) to the outputs
+          echo "node_instance_profile_name=$NODE_INSTANCE_PROFILE" >> $GITHUB_OUTPUT
+          echo "eks_admin_role_arn=$EKS_ADMIN_ROLE_ARN" >> $GITHUB_OUTPUT
+      
+      # Upload outputs as an artifact
+      - name: Upload IAM Outputs
+        uses: actions/upload-artifact@v4
+        with:
+          name: infrastructure-outputs-${{ github.run_id }}-iam
+          path: /tmp/outputs
+          retention-days: 1
+
+  # Step 3: Creating the Compute stack
+  deploy-compute:
+    needs: [init, deploy-network, deploy-iam]
+    runs-on: ubuntu-latest
+    outputs:
+      cluster_name: ${{ steps.extract-outputs.outputs.cluster_name }}
+      cluster_endpoint: ${{ steps.extract-outputs.outputs.cluster_endpoint }}
+      oidc_provider_url: ${{ steps.extract-outputs.outputs.oidc_provider_url }}
+      oidc_provider_arn: ${{ steps.extract-outputs.outputs.oidc_provider_arn }}
+    steps:
+      - uses: actions/checkout@v4
+      
+      - uses: actions/setup-python@v4
+        with:
+          python-version: '3.10'
+      
+      # Configure AWS credentials
+      - name: Configure AWS Credentials
+        uses: aws-actions/configure-aws-credentials@v3
+        with:
+          role-to-assume: ${{ secrets.AWS_ROLE_ARN }}
+          aws-region: ${{ needs.init.outputs.aws_region }}
+      
+      # Configure the Pulumi backend
+      - name: Setup Pulumi Backend
+        run: |
+          pulumi login s3://${{ needs.init.outputs.company_name }}-pulumi-state-${{ needs.init.outputs.environment }}
+      
+      # Load outputs from the previous steps
+      - name: Download Previous Outputs
+        uses: actions/download-artifact@v4
+        with:
+          name: infrastructure-outputs-${{ github.run_id }}-network
+          path: /tmp/outputs
+      
+      - name: Download IAM Outputs
+        uses: actions/download-artifact@v4
+        with:
+          name: infrastructure-outputs-${{ github.run_id }}-iam
+          path: /tmp/outputs
+      
+      # Create/select the stack
+      - name: Create/Select Pulumi Stack
+        run: |
+          cd pulumi/infrastructure/compute-aws
+          
+          if ! pulumi stack ls 2>/dev/null | grep -q "compute-aws-${{ needs.init.outputs.environment }}"; then
+            echo "Creating new Compute stack..."
+            pulumi stack init compute-aws-${{ needs.init.outputs.environment }}
+          else
+            echo "Selecting existing Compute stack..."
+            pulumi stack select compute-aws-${{ needs.init.outputs.environment }}
+          fi
+      
+      # Configure
+      - name: Setup Configuration
+        run: |
+          cd pulumi/infrastructure/compute-aws
+          pip install -r requirements.txt
+          
+          # Load outputs from the previous stacks
+          if [ -f "/tmp/outputs/network.json" ]; then
+            echo "Loading network outputs..."
+            python ../scripts/load_outputs.py --inputs-file /tmp/outputs/network.json
+          else
+            echo "Warning: Network outputs file not found."
+          fi
+          
+          if [ -f "/tmp/outputs/iam.json" ]; then
+            echo "Loading IAM outputs..."
+            python ../scripts/load_outputs.py --inputs-file /tmp/outputs/iam.json
+          else
+            echo "Warning: IAM outputs file not found."
+          fi
+          
+          # Configure from YAML
+          python ../scripts/setup_config.py \
+            --env ${{ needs.init.outputs.environment }} \
+            --cloud aws \
+            --stack-type compute
+      
+      # Deploy the stack and extract outputs
+      - name: Deploy Compute Stack and Extract Outputs
+        id: extract-outputs
+        run: |
+          cd pulumi/infrastructure/compute-aws
+          
+          # Update the state
+          pulumi refresh --yes
+          
+          # Start the deployment
+          pulumi up --yes
+          echo "✅ Compute stack successfully deployed"
+          
+          # After successful deployment, extract and save the outputs
+          mkdir -p /tmp/outputs
+          python ../scripts/extract_outputs.py --output-file /tmp/outputs/compute.json
+          
+          # Get a list of all available outputs
+          echo "Available stack outputs:"
+          pulumi stack output
+          
+          # Safely read outputs, checking for their existence
+          CLUSTER_NAME=""
+          if pulumi stack output cluster_name 2>/dev/null; then
+            CLUSTER_NAME=$(pulumi stack output cluster_name)
+            echo "Found cluster_name: $CLUSTER_NAME"
+          else
+            echo "Warning: cluster_name output is missing"
+          fi
+          
+          CLUSTER_ENDPOINT=""
+          if pulumi stack output cluster_endpoint 2>/dev/null; then
+            CLUSTER_ENDPOINT=$(pulumi stack output cluster_endpoint)
+            echo "Found cluster_endpoint: $CLUSTER_ENDPOINT"
+          else
+            echo "Warning: cluster_endpoint output is missing"
+          fi
+          
+          OIDC_PROVIDER_URL=""
+          if pulumi stack output oidc_provider_url 2>/dev/null; then
+            OIDC_PROVIDER_URL=$(pulumi stack output oidc_provider_url)
+            echo "Found oidc_provider_url: $OIDC_PROVIDER_URL"
+          else
+            echo "Warning: oidc_provider_url output is missing"
+          fi
+          
+          OIDC_PROVIDER_ARN=""
+          if pulumi stack output oidc_provider_arn 2>/dev/null; then
+            OIDC_PROVIDER_ARN=$(pulumi stack output oidc_provider_arn)
+            echo "Found oidc_provider_arn: $OIDC_PROVIDER_ARN"
+          else
+            echo "Warning: oidc_provider_arn output is missing"
+          fi
+          
+          # Pass the values (even if empty) to the outputs
+          echo "cluster_name=$CLUSTER_NAME" >> $GITHUB_OUTPUT
+          echo "cluster_endpoint=$CLUSTER_ENDPOINT" >> $GITHUB_OUTPUT
+          echo "oidc_provider_url=$OIDC_PROVIDER_URL" >> $GITHUB_OUTPUT
+          echo "oidc_provider_arn=$OIDC_PROVIDER_ARN" >> $GITHUB_OUTPUT
+      
+      # Upload outputs as an artifact
+      - name: Upload Compute Outputs
+        uses: actions/upload-artifact@v4
+        with:
+          name: infrastructure-outputs-${{ github.run_id }}-compute
+          path: /tmp/outputs
+          retention-days: 1
+
+  # Step 4: Installing Addons
+  deploy-addons:
+    needs: [init, deploy-network, deploy-iam, deploy-compute]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      
+      - uses: actions/setup-python@v4
+        with:
+          python-version: '3.10'
+      
+      # Configure AWS credentials
+      - name: Configure AWS Credentials
+        uses: aws-actions/configure-aws-credentials@v3
+        with:
+          role-to-assume: ${{ secrets.AWS_ROLE_ARN }}
+          aws-region: ${{ needs.init.outputs.aws_region }}
+      
+      # Install kubectl to work with the cluster
+      - name: Install kubectl
+        uses: azure/setup-kubectl@v3
+        with:
+          version: 'latest'
+      
+      # Configure the Pulumi backend
+      - name: Setup Pulumi Backend
+        run: |
+          pulumi login s3://${{ needs.init.outputs.company_name }}-pulumi-state-${{ needs.init.outputs.environment }}
+      
+      # Load outputs from the previous steps
+      - name: Download Previous Outputs
+        uses: actions/download-artifact@v4
+        with:
+          name: infrastructure-outputs-${{ github.run_id }}-network
+          path: /tmp/outputs
+      
+      - name: Download IAM Outputs
+        uses: actions/download-artifact@v4
+        with:
+          name: infrastructure-outputs-${{ github.run_id }}-iam
+          path: /tmp/outputs
+      
+      - name: Download Compute Outputs
+        uses: actions/download-artifact@v4
+        with:
+          name: infrastructure-outputs-${{ github.run_id }}-compute
+          path: /tmp/outputs
+      
+      # Create/select the stack
+      - name: Create/Select Pulumi Stack
+        run: |
+          cd pulumi/infrastructure/addons-aws
+          
+          if ! pulumi stack ls 2>/dev/null | grep -q "addons-aws-${{ needs.init.outputs.environment }}"; then
+            echo "Creating new Addons stack..."
+            pulumi stack init addons-aws-${{ needs.init.outputs.environment }}
+          else
+            echo "Selecting existing Addons stack..."
+            pulumi stack select addons-aws-${{ needs.init.outputs.environment }}
+          fi
+      
+      # Configure
+      - name: Setup Configuration
+        run: |
+          cd pulumi/infrastructure/addons-aws
+          pip install -r requirements.txt
+          
+          # Load outputs from the previous stacks
+          if [ -f "/tmp/outputs/network.json" ]; then
+            echo "Loading network outputs..."
+            python ../scripts/load_outputs.py --inputs-file /tmp/outputs/network.json
+          else
+            echo "Warning: Network outputs file not found."
+          fi
+          
+          if [ -f "/tmp/outputs/iam.json" ]; then
+            echo "Loading IAM outputs..."
+            python ../scripts/load_outputs.py --inputs-file /tmp/outputs/iam.json
+          else
+            echo "Warning: IAM outputs file not found."
+          fi
+          
+          if [ -f "/tmp/outputs/compute.json" ]; then
+            echo "Loading Compute outputs..."
+            python ../scripts/load_outputs.py --inputs-file /tmp/outputs/compute.json
+          else
+            echo "Warning: Compute outputs file not found."
+          fi
+          
+          # Configure from YAML
+          python ../scripts/setup_config.py \
+            --env ${{ needs.init.outputs.environment }} \
+            --cloud aws \
+            --stack-type addons
+          
+          # Configure kubeconfig for cluster access
+          CLUSTER_NAME="${{ needs.deploy-compute.outputs.cluster_name }}"
+          
+          # If the cluster name is not received from the outputs, try to find it via the AWS CLI
+          if [ -z "$CLUSTER_NAME" ]; then
+            echo "Cluster name not found in outputs, attempting to find via AWS CLI..."
+            CLUSTERS=$(aws eks list-clusters --region ${{ needs.init.outputs.aws_region }} --query "clusters" --output text 2>/dev/null || echo "")
+            
+            if [ -n "$CLUSTERS" ]; then
+              # Select the first cluster from the list
+              CLUSTER_NAME=$(echo $CLUSTERS | awk '{print $1}')
+              echo "Found cluster via AWS CLI: $CLUSTER_NAME"
+            fi
+          fi
+          
+          if [ -n "$CLUSTER_NAME" ]; then
+            echo "Configuring kubeconfig for cluster: $CLUSTER_NAME"
+            mkdir -p ~/.kube
+            aws eks update-kubeconfig --name $CLUSTER_NAME --region ${{ needs.init.outputs.aws_region }} --kubeconfig ~/.kube/config
+            export KUBECONFIG=~/.kube/config
+            
+            # Check the connection to the cluster
+            if kubectl cluster-info; then
+              echo "Successfully connected to EKS cluster"
+            else
+              echo "Warning: Could not connect to the cluster, but will continue with deployment"
+            fi
+            
+            # Export kubeconfig for Pulumi
+            if command -v jq &> /dev/null; then
+              KUBECONFIG_JSON=$(kubectl config view --raw -o json | jq -c '.')
+              pulumi config set --path inputs.kubeconfig "$KUBECONFIG_JSON" --plaintext
+              pulumi config set --path "inputs.cluster_name" "$CLUSTER_NAME"
+            else
+              echo "jq is not installed, installing it..."
+              apt-get update && apt-get install -y jq
+              KUBECONFIG_JSON=$(kubectl config view --raw -o json | jq -c '.')
+              pulumi config set --path inputs.kubeconfig "$KUBECONFIG_JSON" --plaintext
+              pulumi config set --path "inputs.cluster_name" "$CLUSTER_NAME"
+            fi
+          else
+            echo "No cluster name found. Skipping kubeconfig setup but continuing with deployment."
+            # Do not interrupt execution, but warn
+            echo "Warning: Addons may not deploy correctly without kubeconfig"
+          fi
+      
+      # Configure secrets
+      - name: Configure Secrets
+        run: |
+          cd pulumi/infrastructure/addons-aws
+          
+          # Enable ArgoCD and GitOps
+          pulumi config set addons:argocd_enabled true
+          pulumi config set addons:argocd_apps_enabled true
+          
+          # Add secrets
+          pulumi config set --secret addons:ghcr_auth_value "${{ secrets.GHCR_AUTH_VALUE }}"
+          pulumi config set --secret addons:argocd_admin_password "${{ secrets.ARGOCD_ADMIN_PASSWORD }}"
+          pulumi config set --secret addons:db_username "${{ secrets.DB_USERNAME }}"
+          pulumi config set --secret addons:db_password "${{ secrets.DB_PASSWORD }}"
+          pulumi config set --secret addons:keycloak_client_secret "${{ secrets.KEYCLOAK_CLIENT_SECRET }}"
+      
+      # Deploy the stack and extract outputs
+      - name: Deploy Addons Stack and Extract Outputs
+        run: |
+          cd pulumi/infrastructure/addons-aws
+          
+          # Update the state
+          pulumi refresh --yes
+          
+          # Start the deployment
+          pulumi up --yes
+          echo "✅ Addons stack successfully deployed"
+          
+          # After successful deployment, extract and save the outputs
+          mkdir -p /tmp/outputs
+          
+          # Extract and save the outputs
+          python ../scripts/extract_outputs.py --output-file /tmp/outputs/addons.json
+          
+          # Show all available outputs
+          echo "Available stack outputs:"
+          pulumi stack output || echo "No outputs available"
+      
+      # Upload outputs as an artifact
+      - name: Upload Addons Outputs
+        uses: actions/upload-artifact@v4
+        with:
+          name: infrastructure-outputs-${{ github.run_id }}-addons
+          path: /tmp/outputs
+          retention-days: 1
+
+  # Generate a report on the results
+  summary:
+    needs: [init, deploy-network, deploy-iam, deploy-compute, deploy-addons]
+    runs-on: ubuntu-latest
+    if: always()
+    steps:
+      - name: Generate Summary
+        run: |
+          echo "# Infrastructure Deployment Summary" >> $GITHUB_STEP_SUMMARY
+          echo "" >> $GITHUB_STEP_SUMMARY
+          echo "Environment: ${{ needs.init.outputs.environment }}" >> $GITHUB_STEP_SUMMARY
+          echo "AWS Region: ${{ needs.init.outputs.aws_region }}" >> $GITHUB_STEP_SUMMARY
+          echo "" >> $GITHUB_STEP_SUMMARY
+          
+          echo "## Stack Deployment Results" >> $GITHUB_STEP_SUMMARY
+          echo "" >> $GITHUB_STEP_SUMMARY
+          echo "- Network: ${{ needs.deploy-network.result || 'skipped' }}" >> $GITHUB_STEP_SUMMARY
+          echo "- IAM: ${{ needs.deploy-iam.result || 'skipped' }}" >> $GITHUB_STEP_SUMMARY
+          echo "- Compute (EKS Cluster): ${{ needs.deploy-compute.result || 'skipped' }}" >> $GITHUB_STEP_SUMMARY
+          echo "- Addons: ${{ needs.deploy-addons.result || 'skipped' }}" >> $GITHUB_STEP_SUMMARY
+          echo "" >> $GITHUB_STEP_SUMMARY
+          
+          if [[ "${{ needs.deploy-compute.outputs.cluster_name }}" != "" ]]; then
+            echo "## Cluster Information" >> $GITHUB_STEP_SUMMARY
+            echo "" >> $GITHUB_STEP_SUMMARY
+            echo "- Cluster Name: ${{ needs.deploy-compute.outputs.cluster_name }}" >> $GITHUB_STEP_SUMMARY
+            echo "- Cluster Endpoint: ${{ needs.deploy-compute.outputs.cluster_endpoint }}" >> $GITHUB_STEP_SUMMARY
+            echo "" >> $GITHUB_STEP_SUMMARY
+          fi
+          
+          echo "Deployment completed at: $(date)" >> $GITHUB_STEP_SUMMARY

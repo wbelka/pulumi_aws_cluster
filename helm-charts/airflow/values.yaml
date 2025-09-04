@@ -1,0 +1,93 @@
+# Default values for Airflow chart
+
+# ArgoCD configuration
+argocd:
+  repoURL: https://github.com/your-org/cluster-automation.git
+  targetRevision: HEAD
+
+# Namespace to install Airflow
+namespace: airflow
+
+# Airflow configuration
+airflow:
+  enabled: true
+  version: "2.7.3"
+  
+  # Executor settings
+  executor: CeleryExecutor
+  
+  # Deployment defaults
+  defaultAirflowTag: ~2.7.3
+  
+  # Workers configuration
+  workers:
+    replicas: 1
+    resources:
+      limits:
+        cpu: 1000m
+        memory: 2Gi
+      requests:
+        cpu: 500m
+        memory: 1Gi
+        
+  # Webserver configuration
+  webserver:
+    defaultUser:
+      enabled: true
+      role: Admin
+      username: admin
+      email: admin@example.com
+      firstName: admin
+      lastName: user
+    resources:
+      limits:
+        cpu: 1000m
+        memory: 1Gi
+      requests:
+        cpu: 500m
+        memory: 500Mi
+    service:
+      type: ClusterIP
+  
+  # Scheduler configuration
+  scheduler:
+    resources:
+      limits:
+        cpu: 1000m
+        memory: 1Gi
+      requests:
+        cpu: 500m
+        memory: 500Mi
+  
+  # Redis configuration
+  redis:
+    resources:
+      limits:
+        cpu: 500m
+        memory: 512Mi
+      requests:
+        cpu: 100m
+        memory: 256Mi
+  
+  # PostgreSQL configuration
+  postgresql:
+    enabled: true
+    resources:
+      limits:
+        cpu: 500m
+        memory: 512Mi
+      requests:
+        cpu: 100m
+        memory: 256Mi
+  
+  # Ingress configuration
+  ingress:
+    enabled: true
+    web:
+      path: "/"
+      annotations: 
+        kubernetes.io/ingress.class: alb
+        alb.ingress.kubernetes.io/scheme: internet-facing
+        alb.ingress.kubernetes.io/target-type: ip
+        alb.ingress.kubernetes.io/listen-ports: '[{"HTTP": 80}, {"HTTPS": 443}]'
+        alb.ingress.kubernetes.io/ssl-redirect: "443"

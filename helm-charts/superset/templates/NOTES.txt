@@ -1,0 +1,26 @@
+Thank you for installing {{ .Chart.Name }}.
+
+Your release is named {{ .Release.Name }}.
+
+Apache Superset has been deployed to the {{ .Values.namespace }} namespace.
+
+Superset details:
+- Version: {{ .Values.superset.version }}
+
+To access the Superset web UI:
+{{- if .Values.superset.ingress.enabled }}
+- Superset has been configured with an Ingress.
+- Once DNS is properly configured, you should be able to access it at:
+  https://superset.{{ .Release.Namespace }}.{{ .Values.global.domain }}
+{{- else }}
+- The Superset service is deployed as ClusterIP.
+- You can port-forward to access it:
+  kubectl port-forward svc/{{ .Release.Name }} 8088:8088 -n {{ .Values.namespace }}
+{{- end }}
+
+Default admin credentials (if not provided via secret):
+- Username: admin
+- Password: admin (or check the secret if configured)
+
+For more information on how to use Apache Superset, visit:
+https://superset.apache.org/docs/intro

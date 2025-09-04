@@ -1,0 +1,475 @@
+name: Multi-Account Destroy Infrastructure
+
+permissions:
+  id-token: write   # This is necessary for OIDC authentication with AWS
+  contents: read    # For access to the repository content
+
+on:
+  workflow_dispatch:
+    inputs:
+      environment:
+        description: 'Target environment'
+        required: true
+        default: 'development'
+        type: choice
+        options:
+          - development
+          - staging
+          - production
+      aws_account:
+        description: 'AWS account to destroy resources from'
+        required: true
+        type: choice
+        options:
+          - default
+          - testing
+          - production
+      stacks_to_destroy:
+        description: 'Which stacks to destroy'
+        required: true
+        default: 'all'
+        type: choice
+        options:
+          - all
+          - addons-only
+          - compute-addons
+      skip_confirmation:
+        description: 'Skip confirmation prompts (DANGER: will immediately destroy resources)'
+        required: false
+        default: 'false'
+        type: boolean
+
+env:
+  PULUMI_CONFIG_PASSPHRASE: ${{ secrets.PULUMI_CONFIG_PASSPHRASE }}
+  PULUMI_DESTROY_MODE: "true"  # Important: Helps Pulumi handle missing resources during destroy
+  # Setting timeouts for Pulumi operations
+  PULUMI_TEMPLATE_CONFIG: >-
+    {
+      "timeouts": {
+        "create": "30m",
+        "update": "30m",
+        "delete": "30m"
+      }
+    }
+
+jobs:
+  # Determining the environment and getting basic parameters
+  init:
+    runs-on: ubuntu-latest
+    outputs:
+      environment: ${{ steps.env-setup.outputs.environment }}
+      company_name: ${{ steps.company-setup.outputs.company_name }}
+      aws_region: ${{ steps.get-region.outputs.aws_region }}
+      aws_account_id: ${{ steps.get-account-info.outputs.aws_account_id }}
+      aws_role_arn: ${{ steps.get-account-info.outputs.aws_role_arn }}
+      backend_bucket: ${{ steps.get-account-info.outputs.backend_bucket }}
+      stacks_to_destroy: ${{ steps.confirm-destroy.outputs.stacks_to_destroy || github.event.inputs.stacks_to_destroy }}
+    steps:
+      - uses: actions/checkout@v4
+      
+      - uses: actions/setup-python@v4
+        with:
+          python-version: '3.10'
+      
+      # Determining the environment
+      - id: env-setup
+        name: Set Environment
+        run: |
+          echo "environment=${{ github.event.inputs.environment }}" >> $GITHUB_OUTPUT
+          echo "Environment set to: ${{ github.event.inputs.environment }}"
+      
+      # Determining the AWS account
+      - id: get-account-info
+        name: Get AWS Account Info
+        run: |
+          # Default values
+          AWS_ACCOUNT_ID=""
+          AWS_ROLE_ARN=""
+          
+          # Determine the account and role based on the selection
+          case "${{ github.event.inputs.aws_account }}" in
+            "default")
+              AWS_ACCOUNT_ID="${{ secrets.AWS_DEFAULT_ACCOUNT_ID }}"
+              AWS_ROLE_ARN="${{ secrets.AWS_DEFAULT_ROLE_ARN }}"
+              ;;
+            "testing")
+              AWS_ACCOUNT_ID="${{ secrets.AWS_TESTING_ACCOUNT_ID }}"
+              AWS_ROLE_ARN="${{ secrets.AWS_TESTING_ROLE_ARN }}"
+              ;;
+            "production")
+              AWS_ACCOUNT_ID="${{ secrets.AWS_PRODUCTION_ACCOUNT_ID }}"
+              AWS_ROLE_ARN="${{ secrets.AWS_PRODUCTION_ROLE_ARN }}"
+              ;;
+            *)
+              echo "Error: Unknown AWS account selected"
+              exit 1
+              ;;
+          esac
+          
+          # Check for the presence of values
+          if [ -z "$AWS_ACCOUNT_ID" ] || [ -z "$AWS_ROLE_ARN" ]; then
+            echo "Error: Missing AWS account ID or role ARN for ${{ github.event.inputs.aws_account }}"
+            exit 1
+          fi
+          
+          # Form the bucket name for the Pulumi state
+          # The bucket must match what is used in the pulumi login command
+          COMPANY_NAME=$(python -c "
+            import yaml
+            try:
+              config = yaml.safe_load(open('pulumi/infrastructure/config/${{ github.event.inputs.environment }}.yaml', 'r'))
+              print(config.get('company_name', 'globalsim'))
+            except:
+              print('globalsim')
+          ")
+          BACKEND_BUCKET="${COMPANY_NAME}-pulumi-state-${{ github.event.inputs.environment }}-$AWS_ACCOUNT_ID"
+          
+          echo "Selected AWS account: ${{ github.event.inputs.aws_account }}"
+          echo "AWS account ID: $AWS_ACCOUNT_ID"
+          echo "Using role ARN: $AWS_ROLE_ARN"
+          echo "Using backend bucket: $BACKEND_BUCKET"
+          echo "Company name: $COMPANY_NAME"
+          
+          # Export values
+          echo "aws_account_id=$AWS_ACCOUNT_ID" >> $GITHUB_OUTPUT
+          echo "aws_role_arn=$AWS_ROLE_ARN" >> $GITHUB_OUTPUT
+          echo "backend_bucket=$BACKEND_BUCKET" >> $GITHUB_OUTPUT
+          echo "company_name=$COMPANY_NAME" >> $GITHUB_OUTPUT
+      
+      # Getting the region from the configuration
+      - id: get-region
+        name: Get AWS Region
+        run: |
+          pip install pyyaml
+          AWS_REGION=$(python -c "
+          import yaml
+          try:
+            config = yaml.safe_load(open('pulumi/infrastructure/config/${{ github.event.inputs.environment }}.yaml', 'r'))
+            print(config.get('general', {}).get('default_region', 'eu-north-1'))
+          except:
+            print('eu-north-1')
+          ")
+          echo "Using AWS Region from config: $AWS_REGION"
+          echo "aws_region=$AWS_REGION" >> $GITHUB_OUTPUT
+      
+      # Warning about resource destruction
+      - id: confirm-destroy
+        name: Confirm Resource Destruction
+        if: ${{ github.event.inputs.skip_confirmation != 'true' && github.event.inputs.environment == 'production' }}
+        run: |
+          echo "⚠️ ⚠️ ⚠️ WARNING ⚠️ ⚠️ ⚠️"
+          echo "You are about to DESTROY resources in the PRODUCTION environment!"
+          echo "This action CANNOT be undone and may result in data loss!"
+          
+          # Display the list of stacks that will be destroyed
+          STACKS="${{ github.event.inputs.stacks_to_destroy }}"
+          echo "The following stacks will be destroyed:"
+          case "$STACKS" in
+            "all")
+              echo "- Addon stack"
+              echo "- Compute stack"
+              echo "- IAM stack"
+              echo "- Network stack"
+              ;;
+            "addons-only")
+              echo "- Addon stack"
+              ;;
+            "compute-addons")
+              echo "- Addon stack"
+              echo "- Compute stack"
+              ;;
+            *)
+              echo "Unknown stack selection: $STACKS"
+              exit 1
+              ;;
+          esac
+          
+          echo "In AWS account: ${{ github.event.inputs.aws_account }} (${{ steps.get-account-info.outputs.aws_account_id }})"
+          echo "Region: ${{ steps.get-region.outputs.aws_region }}"
+          
+          # If you are sure, add skip_confirmation=true to the workflow launch parameters
+          echo "To proceed with destruction, re-run this workflow with 'Skip confirmation prompts' checked"
+          
+          # In a production environment, we stop the process without explicit confirmation
+          if [[ "${{ github.event.inputs.environment }}" == "production" && "${{ github.event.inputs.skip_confirmation }}" != "true" ]]; then
+            echo "Destruction cancelled. Rerun with confirmation to proceed."
+            exit 1
+          fi
+          
+          echo "stacks_to_destroy=$STACKS" >> $GITHUB_OUTPUT
+  
+  # Destroying the Addons stack
+  destroy-addons:
+    needs: init
+    runs-on: ubuntu-latest
+    if: always() && needs.init.result == 'success'
+    steps:
+      - uses: actions/checkout@v4
+      
+      - uses: actions/setup-python@v4
+        with:
+          python-version: '3.10'
+      
+      # Configure AWS credentials - use a dynamic role ARN
+      - name: Configure AWS Credentials
+        uses: aws-actions/configure-aws-credentials@v3
+        with:
+          role-to-assume: ${{ needs.init.outputs.aws_role_arn }}
+          aws-region: ${{ needs.init.outputs.aws_region }}
+      
+      # Configure the Pulumi backend
+      - name: Setup Pulumi Backend
+        run: |
+          pulumi login s3://${{ needs.init.outputs.backend_bucket }}
+      
+      # Destroying the Addons stack
+      - name: Destroy Addons Stack
+        id: destroy-addons
+        run: |
+          cd pulumi/infrastructure/addons-aws
+          pip install -r requirements.txt
+          
+          # The stack name includes the account ID
+          STACK_NAME="addons-aws-${{ needs.init.outputs.environment }}-${{ needs.init.outputs.aws_account_id }}"
+          
+          # Check if the stack exists
+          if ! pulumi stack ls 2>/dev/null | grep -q "$STACK_NAME"; then
+            echo "Addons stack $STACK_NAME does not exist - skipping"
+            exit 0
+          fi
+          
+          # Select the stack
+          echo "Selecting Addons stack: $STACK_NAME"
+          pulumi stack select $STACK_NAME
+          
+          # Configure
+          python ../scripts/setup_config.py \
+            --env ${{ needs.init.outputs.environment }} \
+            --cloud aws \
+            --stack-type addons
+          
+          # Set the account ID
+          pulumi config set --path "cloud_specific.aws.account_id" "${{ needs.init.outputs.aws_account_id }}" --plaintext
+          pulumi config set aws_account_id "${{ needs.init.outputs.aws_account_id }}" --plaintext
+          
+          # Destroy the stack
+          echo "Destroying Addons stack..."
+          pulumi destroy --yes
+          
+          # Do not delete the stack to preserve history and be able to restore if necessary
+          # pulumi stack rm --yes $STACK_NAME
+
+  # Destroying the Compute stack
+  destroy-compute:
+    needs: [init, destroy-addons]
+    runs-on: ubuntu-latest
+    if: always() && needs.init.result == 'success' && (needs.destroy-addons.result == 'success' || needs.destroy-addons.result == 'skipped') && (needs.init.outputs.stacks_to_destroy == 'all' || needs.init.outputs.stacks_to_destroy == 'compute-addons')
+    steps:
+      - uses: actions/checkout@v4
+      
+      - uses: actions/setup-python@v4
+        with:
+          python-version: '3.10'
+      
+      # Configure AWS credentials
+      - name: Configure AWS Credentials
+        uses: aws-actions/configure-aws-credentials@v3
+        with:
+          role-to-assume: ${{ needs.init.outputs.aws_role_arn }}
+          aws-region: ${{ needs.init.outputs.aws_region }}
+      
+      # Configure the Pulumi backend
+      - name: Setup Pulumi Backend
+        run: |
+          pulumi login s3://${{ needs.init.outputs.backend_bucket }}
+      
+      # Destroying the Compute stack
+      - name: Destroy Compute Stack
+        id: destroy-compute
+        run: |
+          cd pulumi/infrastructure/compute-aws
+          pip install -r requirements.txt
+          
+          # The stack name includes the account ID
+          STACK_NAME="compute-aws-${{ needs.init.outputs.environment }}-${{ needs.init.outputs.aws_account_id }}"
+          
+          # Check if the stack exists
+          if ! pulumi stack ls 2>/dev/null | grep -q "$STACK_NAME"; then
+            echo "Compute stack $STACK_NAME does not exist - skipping"
+            exit 0
+          fi
+          
+          # Select the stack
+          echo "Selecting Compute stack: $STACK_NAME"
+          pulumi stack select $STACK_NAME
+          
+          # Configure
+          python ../scripts/setup_config.py \
+            --env ${{ needs.init.outputs.environment }} \
+            --cloud aws \
+            --stack-type compute
+          
+          # Set the account ID
+          pulumi config set --path "cloud_specific.aws.account_id" "${{ needs.init.outputs.aws_account_id }}" --plaintext
+          pulumi config set aws_account_id "${{ needs.init.outputs.aws_account_id }}" --plaintext
+          
+          # Destroy the stack
+          echo "Destroying Compute stack..."
+          pulumi destroy --yes
+
+  # Destroying the IAM stack
+  destroy-iam:
+    needs: [init, destroy-addons, destroy-compute]
+    runs-on: ubuntu-latest
+    if: always() && needs.init.result == 'success' && needs.init.outputs.stacks_to_destroy == 'all' && (needs.destroy-compute.result == 'success' || needs.destroy-compute.result == 'skipped')
+    steps:
+      - uses: actions/checkout@v4
+      
+      - uses: actions/setup-python@v4
+        with:
+          python-version: '3.10'
+      
+      # Configure AWS credentials
+      - name: Configure AWS Credentials
+        uses: aws-actions/configure-aws-credentials@v3
+        with:
+          role-to-assume: ${{ needs.init.outputs.aws_role_arn }}
+          aws-region: ${{ needs.init.outputs.aws_region }}
+      
+      # Configure the Pulumi backend
+      - name: Setup Pulumi Backend
+        run: |
+          pulumi login s3://${{ needs.init.outputs.backend_bucket }}
+      
+      # Destroying the IAM stack
+      - name: Destroy IAM Stack
+        id: destroy-iam
+        run: |
+          cd pulumi/infrastructure/iam-aws
+          pip install -r requirements.txt
+          
+          # The stack name includes the account ID
+          STACK_NAME="iam-aws-${{ needs.init.outputs.environment }}-${{ needs.init.outputs.aws_account_id }}"
+          
+          # Check if the stack exists
+          if ! pulumi stack ls 2>/dev/null | grep -q "$STACK_NAME"; then
+            echo "IAM stack $STACK_NAME does not exist - skipping"
+            exit 0
+          fi
+          
+          # Select the stack
+          echo "Selecting IAM stack: $STACK_NAME"
+          pulumi stack select $STACK_NAME
+          
+          # Configure
+          python ../scripts/setup_config.py \
+            --env ${{ needs.init.outputs.environment }} \
+            --cloud aws \
+            --stack-type iam
+          
+          # Set the account ID
+          pulumi config set --path "cloud_specific.aws.account_id" "${{ needs.init.outputs.aws_account_id }}" --plaintext
+          pulumi config set aws_account_id "${{ needs.init.outputs.aws_account_id }}" --plaintext
+          
+          # Destroy the stack
+          echo "Destroying IAM stack..."
+          pulumi destroy --yes
+
+  # Destroying the Network stack
+  destroy-network:
+    needs: [init, destroy-addons, destroy-compute, destroy-iam]
+    runs-on: ubuntu-latest
+    if: always() && needs.init.result == 'success' && needs.init.outputs.stacks_to_destroy == 'all' && (needs.destroy-iam.result == 'success' || needs.destroy-iam.result == 'skipped')
+    steps:
+      - uses: actions/checkout@v4
+      
+      - uses: actions/setup-python@v4
+        with:
+          python-version: '3.10'
+      
+      # Configure AWS credentials
+      - name: Configure AWS Credentials
+        uses: aws-actions/configure-aws-credentials@v3
+        with:
+          role-to-assume: ${{ needs.init.outputs.aws_role_arn }}
+          aws-region: ${{ needs.init.outputs.aws_region }}
+      
+      # Configure the Pulumi backend
+      - name: Setup Pulumi Backend
+        run: |
+          pulumi login s3://${{ needs.init.outputs.backend_bucket }}
+      
+      # Destroying the Network stack
+      - name: Destroy Network Stack
+        id: destroy-network
+        run: |
+          cd pulumi/infrastructure/network-aws
+          pip install -r requirements.txt
+          
+          # The stack name includes the account ID
+          STACK_NAME="network-aws-${{ needs.init.outputs.environment }}-${{ needs.init.outputs.aws_account_id }}"
+          
+          # Check if the stack exists
+          if ! pulumi stack ls 2>/dev/null | grep -q "$STACK_NAME"; then
+            echo "Network stack $STACK_NAME does not exist - skipping"
+            exit 0
+          fi
+          
+          # Select the stack
+          echo "Selecting Network stack: $STACK_NAME"
+          pulumi stack select $STACK_NAME
+          
+          # Configure
+          python ../scripts/setup_config.py \
+            --env ${{ needs.init.outputs.environment }} \
+            --cloud aws \
+            --stack-type network
+          
+          # Set the account ID
+          pulumi config set --path "cloud_specific.aws.account_id" "${{ needs.init.outputs.aws_account_id }}" --plaintext
+          pulumi config set aws_account_id "${{ needs.init.outputs.aws_account_id }}" --plaintext
+          
+          # Destroy the stack
+          echo "Destroying Network stack..."
+          pulumi destroy --yes
+
+  # Generate a report on the results
+  summary:
+    needs: [init, destroy-addons, destroy-compute, destroy-iam, destroy-network]
+    runs-on: ubuntu-latest
+    if: always()
+    steps:
+      - name: Generate Summary
+        run: |
+          echo "# Multi-Account Infrastructure Destruction Summary" >> $GITHUB_STEP_SUMMARY
+          echo "" >> $GITHUB_STEP_SUMMARY
+          echo "Environment: ${{ needs.init.outputs.environment }}" >> $GITHUB_STEP_SUMMARY
+          echo "AWS Account: ${{ github.event.inputs.aws_account }} (${{ needs.init.outputs.aws_account_id }})" >> $GITHUB_STEP_SUMMARY
+          echo "AWS Region: ${{ needs.init.outputs.aws_region }}" >> $GITHUB_STEP_SUMMARY
+          echo "Pulumi Backend: s3://${{ needs.init.outputs.backend_bucket }}" >> $GITHUB_STEP_SUMMARY
+          echo "" >> $GITHUB_STEP_SUMMARY
+          
+          echo "## Stacks Selected for Destruction" >> $GITHUB_STEP_SUMMARY
+          echo "Mode: ${{ needs.init.outputs.stacks_to_destroy }}" >> $GITHUB_STEP_SUMMARY
+          echo "" >> $GITHUB_STEP_SUMMARY
+          
+          echo "## Stack Destruction Results" >> $GITHUB_STEP_SUMMARY
+          echo "" >> $GITHUB_STEP_SUMMARY
+          echo "- Addons: ${{ needs.destroy-addons.result || 'Not attempted' }}" >> $GITHUB_STEP_SUMMARY
+          
+          if [[ "${{ needs.init.outputs.stacks_to_destroy }}" == "all" || "${{ needs.init.outputs.stacks_to_destroy }}" == "compute-addons" ]]; then
+            echo "- Compute: ${{ needs.destroy-compute.result || 'Not attempted' }}" >> $GITHUB_STEP_SUMMARY
+          else
+            echo "- Compute: Skipped (not selected for destruction)" >> $GITHUB_STEP_SUMMARY
+          fi
+          
+          if [[ "${{ needs.init.outputs.stacks_to_destroy }}" == "all" ]]; then
+            echo "- IAM: ${{ needs.destroy-iam.result || 'Not attempted' }}" >> $GITHUB_STEP_SUMMARY
+            echo "- Network: ${{ needs.destroy-network.result || 'Not attempted' }}" >> $GITHUB_STEP_SUMMARY
+          else
+            echo "- IAM: Skipped (not selected for destruction)" >> $GITHUB_STEP_SUMMARY
+            echo "- Network: Skipped (not selected for destruction)" >> $GITHUB_STEP_SUMMARY
+          fi
+          
+          echo "" >> $GITHUB_STEP_SUMMARY
+          echo "Destruction operation completed at: $(date)" >> $GITHUB_STEP_SUMMARY

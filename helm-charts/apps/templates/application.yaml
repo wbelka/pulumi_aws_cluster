@@ -1,0 +1,26 @@
+{{- range $appName, $appConfig := .Values.applications }}
+{{- if $appConfig.enabled }}
+---
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: {{ $appName }}
+  namespace: argocd
+  finalizers:
+    - resources-finalizer.argocd.argoproj.io
+spec:
+  project: default
+  source:
+    repoURL: {{ $appConfig.source.repoURL }}
+    path: {{ $appConfig.source.path }}
+    targetRevision: {{ $appConfig.source.targetRevision }}
+    helm:
+      values: |
+        {{- toYaml $appConfig.values | nindent 8 }}
+  destination:
+    server: {{ $.Values.global.argocd.destination.server }}
+    namespace: {{ $appConfig.namespace }}
+  syncPolicy:
+    {{- toYaml $.Values.global.argocd.syncPolicy | nindent 4 }}
+{{- end }}
+{{- end }}

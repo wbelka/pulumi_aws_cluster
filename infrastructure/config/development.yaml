@@ -1,0 +1,173 @@
+# config/development.yaml
+
+# --- Metadata ---
+environment_name: "development"
+target_cloud: "aws" # Defines which cloud_specific block is used
+company_name: "globalsim" # Company name for resource prefix
+
+# --- General Settings ---
+general:
+  default_region: "eu-north-1"
+  default_tags:
+    Environment: "development"
+    ManagedBy: "Pulumi"
+    CostCenter: "dev-team"
+  # Base domain and DNS settings
+  domain: "global-sim.app"  # Base domain for applications
+  route53_zone_id: "Z01348952SIZSPP8PS0F9"  # Zone ID in Route53
+
+  # Subdomain names for services (without the base domain)
+  domains:
+    api: "api"            # Backend API (api.domain)
+    frontend: "esim"      # Frontend (esim.domain)
+    auth: "auth"          # Keycloak (auth.domain)
+    postgres: "postgres"  # Database (postgres.domain)
+    kafka: "kafka-bootstrap" # Kafka brokers (kafka-bootstrap.domain)
+    superset: "superset"  # Superset (superset.domain)
+    airflow: "airflow"    # Airflow (airflow.domain)
+    argocd: "argocd"      # ArgoCD (argocd.domain)
+
+# --- Layer: Network (Networking) ---
+networking:
+  cidr_block: "10.10.0.0/16"
+  availability_zones: "eu-north-1a,eu-north-1b"
+  vpc_endpoints_enabled: true
+
+# --- Layer: Access (IAM / RBAC / Service Accounts) ---
+iam:
+  admin_group_name: "infra-admins-development"
+
+# --- Layer: Compute & Data ---
+compute:
+  cluster_name: "esim-test-cluster"
+  k8s_version: "1.29"
+  node_count: 2
+  max_node_count: 2
+  node_type: "t3.medium"
+  private_cluster: false
+  s3_buckets: "esim-test-tbot,test-venta-cdr"
+  # DB settings
+  db_engine: "postgres"
+  db_engine_version: "16.8"
+  db_instance_class: "db.t3.micro"
+  # SSM Bastion
+  ssm_bastion_users: "oleksandr_slusenko,whitebelk@gmail.com,borisp"
+  # SSH Keys
+  ssh_public_bastion_key: "ssh-rsa AAAAB3NzaC1yc2EAAAADAQABAAABgQCp9CcgJMIlrfS1P+vQMZY0dKNbVmiyC//DJZKrp67l5dSrujBIJ+UNFBj07M1csOP+F+WkQNQ8Eac9RUo8Ke42Rp8OhEXMFVLGsYDH0Ze5su6ZgnfzExSo8BXt5mmCJYGI5gSurfbqcrrmFzMLcF1Cv03uEpMdy11sgkoFl3wIRWw4gFDhDzjakGE+5wsw/sMoL5HDC+ENpnMps9qtYJ/VwZVsgATB7fq2w089pfWfHYElvbMWJ9m5b657hO6csnzOFkArpnFg2Rz0SkLtOGFlAjSuKQVT1CuPBwjoC49vqEFjMtDxPK2qDji6KYIz6P9xI4qhIQe36N5ULBysU6NTuA/yJ1kxvs8UfjCIxDtfcfReOo4Q3s3+Dh0j+cW2aZvIWa7Bc7ByYuTQ05A/EeDWtMPdngC0tBA/ThOo/kxvXwbytQuRbAigJQACtHNOmEceysfswLKaL6ibDzkaeeIc0mquo2f7E4BOjUW7L51fSxgxJtq13w9aOqdpvg5k1UM= root@Home"
+  ssh_public_builder_key: "ssh-rsa AAAAB3NzaC1yc2EAAAADAQABAAABgQCp9CcgJMIlrfS1P+vQMZY0dKNbVmiyC//DJZKrp67l5dSrujBIJ+UNFBj07M1csOP+F+WkQNQ8Eac9RUo8Ke42Rp8OhEXMFVLGsYDH0Ze5su6ZgnfzExSo8BXt5mmCJYGI5gSurfbqcrrmFzMLcF1Cv03uEpMdy11sgkoFl3wIRWw4gFDhDzjakGE+5wsw/sMoL5HDC+ENpnMps9qtYJ/VwZVsgATB7fq2w089pfWfHYElvbMWJ9m5b657hO6csnzOFkArpnFg2Rz0SkLtOGFlAjSuKQVT1CuPBwjoC49vqEFjMtDxPK2qDji6KYIz6P9xI4qhIQe36N5ULBysU6NTuA/yJ1kxvs8UfjCIxDtfcfReOo4Q3s3+Dh0j+cW2aZvIWa7Bc7ByYuTQ05A/EeDWtMPdngC0tBA/ThOo/kxvXwbytQuRbAigJQACtHNOmEceysfswLKaL6ibDzkaeeIc0mquo2f7E4BOjUW7L51fSxgxJtq13w9aOqdpvg5k1UM= root@Home"
+  ssh_public_nodegroup_key: "ssh-rsa AAAAB3NzaC1yc2EAAAADAQABAAABgQCp9CcgJMIlrfS1P+vQMZY0dKNbVmiyC//DJZKrp67l5dSrujBIJ+UNFBj07M1csOP+F+WkQNQ8Eac9RUo8Ke42Rp8OhEXMFVLGsYDH0Ze5su6ZgnfzExSo8BXt5mmCJYGI5gSurfbqcrrmFzMLcF1Cv03uEpMdy11sgkoFl3wIRWw4gFDhDzjakGE+5wsw/sMoL5HDC+ENpnMps9qtYJ/VwZVsgATB7fq2w089pfWfHYElvbMWJ9m5b657hO6csnzOFkArpnFg2Rz0SkLtOGFlAjSuKQVT1CuPBwjoC49vqEFjMtDxPK2qDji6KYIz6P9xI4qhIQe36N5ULBysU6NTuA/yJ1kxvs8UfjCIxDtfcfReOo4Q3s3+Dh0j+cW2aZvIWa7Bc7ByYuTQ05A/EeDWtMPdngC0tBA/ThOo/kxvXwbytQuRbAigJQACtHNOmEceysfswLKaL6ibDzkaeeIc0mquo2f7E4BOjUW7L51fSxgxJtq13w9aOqdpvg5k1UM= root@Home"
+  
+  # Instance AMI IDs ami-0dd574ef87b79ac6c
+  ami_bastion_id: "ami-0dd574ef87b79ac6c"  # Specify Amazon Linux 2 AMI ID
+  ami_worker_id: "ami-0dd574ef87b79ac6c"  # Specify Amazon Linux 2 AMI ID for worker nodes
+  ami_ssm_id: "ami-0dd574ef87b79ac6c"  # Specify Amazon Linux 2 AMI ID for SSM bastion
+  
+  # Instance types - moved from hardcoded values
+  sftp_instance_type: "t3.micro"
+  ssm_instance_type: "t3.micro"
+
+  # Component installation management
+  kafka_enabled: false  # Disable MSK by default
+  strimzi_enabled: true  # Enable Strimzi (Kafka for Kubernetes)
+  airflow_enabled: true  # Enable Apache Airflow
+  keycloak_enabled: true # Enable Keycloak
+  superset_enabled: true # Enable Apache Superset
+  
+  # Component versions
+  kafka_version: "3.8.0"
+  kafka_replication_factor: 1
+  kafka_min_insync_replicas: 1
+  kafka_num_partitions: 3
+  kafka_retention_hours: 24
+  airflow_version: "2.7.3"
+  keycloak_version: "22.0.4"
+  superset_version: "3.0.2"
+
+# --- Layer: Cluster Addons ---
+addons:
+  ghcr_namespace: "default"
+  ghcr_secret_name: "ghcr-secret"
+  
+  # Certificate ARN for HTTPS
+  certificate_arn: "arn:aws:acm:eu-north-1:375693182642:certificate/e64b8579-672e-4632-94aa-543fb6cb1aa2"
+  
+  # AWS Load Balancer Controller
+  aws_lb_controller_enabled: true
+  
+  # EBS CSI Driver
+  ebs_csi_driver_enabled: true
+  
+  # External DNS
+  external_dns_enabled: true
+  
+  # Secrets Manager
+  secrets_manager_enabled: true
+  
+  # ArgoCD for GitOps
+  argocd_enabled: true
+  argocd_apps_enabled: true # Enable application management via ArgoCD
+  
+  # EKS Users - simplified list of user names
+  eks_usernames:
+    - "anton_shaposhnikov"
+    - "mordechai"
+    - "daniel_goldberg"
+    - "gal_olshinka"
+    - "oleksandr_slusenko"
+    - "whitebelk@gmail.com"
+    
+# --- Version Control System (VCS) ---
+vcs:
+  repo_name_prefix: "development-helm"
+  charts_repo_name: "development-helm-charts"
+  apps_repo_names:
+    - "frontend"
+    - "backend"
+    - "keycloak"
+    - "airflow"
+    - "superset"
+
+# --- AWS-specific settings ---
+cloud_specific:
+  aws:
+    account_id: 375693182642
+    region: "${general.default_region}"
+    
+    networking:
+      enable_nat_gateway: true
+      single_nat_gateway: false # Use a NAT Gateway in each AZ for fault tolerance
+      public_subnet_tags: 
+        "kubernetes.io/role/elb": "1"
+      private_subnet_tags: 
+        "kubernetes.io/role/internal-elb": "1"
+      
+      # Gateway Endpoints (free)
+      enable_s3_endpoint: true
+      enable_dynamodb_endpoint: true
+      
+      # Interface Endpoints (paid, but improve security)
+      enable_ec2_endpoint: true
+      enable_eks_endpoint: true
+      enable_elb_endpoint: true
+      enable_sts_endpoint: true
+      enable_kms_endpoint: true
+      enable_secretsmanager_endpoint: true
+      enable_logs_endpoint: false
+      enable_ssm_endpoint: true
+      enable_ssmmessages_endpoint: true
+      enable_ec2messages_endpoint: true
+      enable_rds_endpoint: true
+      
+    iam:
+      eks_admin_role_name: "MyEksAdminRole-${environment_name}"
+      node_group_role_name: "MyNodeGroupRole-${environment_name}"
+    
+    compute:
+      eks_node_instance_type: "${compute.node_type}"
+      db_instance_class: "${compute.db_instance_class}"
+      
+    addons:
+      ebs_csi_driver_version: "latest"
+      argocd_settings:
+        admin_password: "change-me"  # Change in a real environment
+        domain: "argocd.${environment_name}.${general.domain}"

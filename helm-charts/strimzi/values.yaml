@@ -1,0 +1,71 @@
+# Default values for strimzi-kafka
+
+# Namespace to install Strimzi and Kafka
+namespace: kafka
+
+# Strimzi operator configuration
+strimzi:
+  installOperator: true  # Set to false if operator is already installed
+  watchNamespaces: []    # Namespaces to watch, empty list means all namespaces
+
+# Kafka cluster configuration
+kafka:
+  enabled: true
+  name: kafka-cluster
+  version: "3.8.0"
+  replicas: 1
+  zookeeperReplicas: 1
+  storage:
+    type: persistent-claim
+    size: 10Gi
+    deleteClaim: false
+  zookeeperStorage:
+    type: persistent-claim
+    size: 10Gi
+    deleteClaim: false
+  resources:
+    requests:
+      memory: 512Mi
+      cpu: 500m
+    limits:
+      memory: 1Gi
+      cpu: 1
+  zookeeperResources:
+    requests:
+      memory: 256Mi
+      cpu: 250m
+    limits:
+      memory: 512Mi
+      cpu: 500m
+  
+  # Kafka configuration
+  config:
+    autoCreateTopicsEnable: true
+    replicationFactor: 1
+    minInsyncReplicas: 1
+    numPartitions: 3
+    logRetentionHours: 24
+    offsets.topic.replication.factor: 1
+    transaction.state.log.replication.factor: 1
+    transaction.state.log.min.isr: 1
+  
+  # Kafka listeners
+  listeners:
+    - name: plain
+      port: 9092
+      type: internal
+      tls: false
+    - name: tls
+      port: 9093
+      type: internal
+      tls: true
+    - name: external
+      port: 9094
+      type: loadbalancer
+      tls: false
+
+# User configuration
+users:
+  - name: app-user
+    authentication:
+      type: scram-sha-512

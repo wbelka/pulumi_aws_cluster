@@ -1,0 +1,32 @@
+{{- if .Values.namespace }}
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: keycloak
+  namespace: {{ $.Release.Namespace }}
+spec:
+  project: default
+  source:
+    repoURL: {{ .Values.argocd.repoURL }}
+    targetRevision: {{ .Values.argocd.targetRevision }}
+    chart: keycloak
+    helm:
+      values: |
+        namespace: {{ .Values.namespace }}
+        keycloak:
+          version: {{ .Values.keycloak.version }}
+          ingress:
+            enabled: true
+          auth:
+            adminUser: {{ .Values.keycloak.auth.adminUser }}
+            existingSecret: {{ .Values.keycloak.auth.existingSecret }}
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: {{ .Values.namespace }}
+  syncPolicy:
+    automated:
+      prune: true
+      selfHeal: true
+    syncOptions:
+    - CreateNamespace=true
+{{- end }}

@@ -1,0 +1,6 @@
+name: network-aws
+description: Network infrastructure for AWS
+runtime:
+  name: python
+  options:
+    virtualenv: venv

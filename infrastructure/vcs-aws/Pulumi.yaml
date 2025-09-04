@@ -1,0 +1,6 @@
+name: vcs-aws
+description: Version Control System infrastructure for AWS (CodeCommit)
+runtime:
+  name: python
+  options:
+    virtualenv: venv

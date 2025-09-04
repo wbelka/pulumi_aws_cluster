@@ -1,0 +1,54 @@
+{{- if .Values.kafka.enabled }}
+apiVersion: kafka.strimzi.io/v1beta2
+kind: Kafka
+metadata:
+  name: {{ .Values.kafka.name }}
+  namespace: {{ .Values.namespace }}
+  labels:
+    app.kubernetes.io/name: {{ .Values.kafka.name }}
+    app.kubernetes.io/component: kafka
+    app.kubernetes.io/instance: {{ .Release.Name }}
+    app.kubernetes.io/managed-by: {{ .Release.Service }}
+spec:
+  kafka:
+    version: {{ .Values.kafka.version }}
+    replicas: {{ .Values.kafka.replicas }}
+    config:
+      auto.create.topics.enable: {{ .Values.kafka.config.autoCreateTopicsEnable | quote }}
+      offsets.topic.replication.factor: {{ .Values.kafka.config.offsets.topic.replication.factor }}
+      transaction.state.log.replication.factor: {{ .Values.kafka.config.transaction.state.log.replication.factor }}
+      transaction.state.log.min.isr: {{ .Values.kafka.config.transaction.state.log.min.isr }}
+      default.replication.factor: {{ .Values.kafka.config.replicationFactor }}
+      min.insync.replicas: {{ .Values.kafka.config.minInsyncReplicas }}
+      log.retention.hours: {{ .Values.kafka.config.logRetentionHours }}
+    storage:
+      type: {{ .Values.kafka.storage.type }}
+      size: {{ .Values.kafka.storage.size }}
+      {{- if .Values.kafka.storage.deleteClaim }}
+      deleteClaim: {{ .Values.kafka.storage.deleteClaim }}
+      {{- end }}
+    listeners:
+      {{- range .Values.kafka.listeners }}
+      - name: {{ .name }}
+        port: {{ .port }}
+        type: {{ .type }}
+        tls: {{ .tls }}
+      {{- end }}
+    resources:
+      {{- toYaml .Values.kafka.resources | nindent 6 }}
+  
+  zookeeper:
+    replicas: {{ .Values.kafka.zookeeperReplicas }}
+    storage:
+      type: {{ .Values.kafka.zookeeperStorage.type }}
+      size: {{ .Values.kafka.zookeeperStorage.size }}
+      {{- if .Values.kafka.zookeeperStorage.deleteClaim }}
+      deleteClaim: {{ .Values.kafka.zookeeperStorage.deleteClaim }}
+      {{- end }}
+    resources:
+      {{- toYaml .Values.kafka.zookeeperResources | nindent 6 }}
+  
+  entityOperator:
+    topicOperator: {}
+    userOperator: {}
+{{- end }}

@@ -1,0 +1,6 @@
+name: compute-aws
+description: Compute infrastructure for AWS (EKS, RDS)
+runtime:
+  name: python
+  options:
+    virtualenv: venv

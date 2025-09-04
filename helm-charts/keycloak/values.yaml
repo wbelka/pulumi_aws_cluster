@@ -1,0 +1,63 @@
+# Default values for Keycloak chart
+
+# ArgoCD configuration
+argocd:
+  repoURL: https://github.com/your-org/cluster-automation.git
+  targetRevision: HEAD
+
+# Namespace to install Keycloak
+namespace: keycloak
+
+# Keycloak configuration
+keycloak:
+  enabled: true
+  version: "22.0.4"
+  
+  # Authentication settings
+  auth:
+    adminUser: admin
+    adminPassword: admin
+    existingSecret: null
+    
+  # Deployment defaults
+  image:
+    registry: docker.io
+    repository: bitnami/keycloak
+    tag: 22.0.4
+    
+  # Service configuration
+  service:
+    type: ClusterIP
+    
+  # Resources configuration
+  resources:
+    limits:
+      cpu: 1000m
+      memory: 1Gi
+    requests:
+      cpu: 500m
+      memory: 512Mi
+      
+  # PostgreSQL configuration
+  postgresql:
+    enabled: true
+    resources:
+      limits:
+        cpu: 500m
+        memory: 512Mi
+      requests:
+        cpu: 250m
+        memory: 256Mi
+        
+  # Ingress configuration
+  ingress:
+    enabled: true
+    ingressClassName: alb
+    path: "/"
+    pathType: Prefix
+    annotations: 
+      kubernetes.io/ingress.class: alb
+      alb.ingress.kubernetes.io/scheme: internet-facing
+      alb.ingress.kubernetes.io/target-type: ip
+      alb.ingress.kubernetes.io/listen-ports: '[{"HTTP": 80}, {"HTTPS": 443}]'
+      alb.ingress.kubernetes.io/ssl-redirect: "443"
